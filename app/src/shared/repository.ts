@@ -79,6 +79,8 @@ export interface GitHubOverview {
   name: string
   pullRequests: Record<ListState, Listing<PullRequest>>
   issues: Record<ListState, Listing<Issue>>
+  /** Учётная запись gh, под которой прочитан репозиторий, если это не активная. */
+  account?: string
 }
 
 /** Почему данные репозитория не получилось загрузить. */

@@ -23,7 +23,7 @@ import type {
 } from './canvas'
 import type { ChangesResult, FileDiff } from './changes'
 import type { AppCommand } from './commands'
-import type { GitHubAccount } from './github'
+import type { CommitIdentity, GitHubAccount, GitHubSignIn } from './github'
 import type {
   AgentCatalog,
   AgentCommand,
@@ -344,6 +344,17 @@ export interface AtoxApi {
     accounts(): Promise<GitHubAccount[]>
     /** Делает учётную запись активной в `gh` и возвращает обновлённый список. */
     activate(login: string): Promise<GitHubAccount[]>
+    /** Выходит из учётной записи после подтверждения; `null` — пользователь передумал. */
+    signOut(login: string): Promise<GitHubAccount[] | null>
+    /** Начинает вход в `gh` через браузер: открывает GitHub и отдаёт код для ввода. */
+    signIn(): Promise<GitHubSignIn>
+    /** Ждёт завершения входа и отдаёт обновлённый список. */
+    waitSignIn(): Promise<GitHubAccount[]>
+    cancelSignIn(): Promise<void>
+    /** Автор коммитов из глобального `git config`. */
+    commitIdentity(): Promise<CommitIdentity>
+    /** Делает автором коммитов активную учётную запись. */
+    useActiveIdentity(): Promise<CommitIdentity>
   }
   board: {
     get(): Promise<BoardState>
@@ -552,6 +563,12 @@ export const IpcChannel = {
   ShortcutsRecording: 'shortcuts:recording',
   GitHubAccounts: 'github:accounts',
   GitHubActivate: 'github:activate',
+  GitHubSignOut: 'github:sign-out',
+  GitHubSignIn: 'github:sign-in',
+  GitHubWaitSignIn: 'github:wait-sign-in',
+  GitHubCancelSignIn: 'github:cancel-sign-in',
+  GitHubCommitIdentity: 'github:commit-identity',
+  GitHubUseActiveIdentity: 'github:use-active-identity',
   BoardGet: 'board:get',
   BoardRefresh: 'board:refresh',
   BoardChanged: 'board:changed',

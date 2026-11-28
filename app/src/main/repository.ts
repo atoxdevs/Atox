@@ -189,14 +189,21 @@ interface ListResponse<Kind extends GitHubKind> {
   list: Connection<GitHubNodes[Kind]>
 }
 
+/** Токен, с которым у папки есть доступ к GitHub, и чья это учётная запись gh. */
+interface GitHubAccess {
+  token: string
+  /** Учётная запись gh, если это не активная; нет — активная или токен не из gh. */
+  login?: string
+}
+
 /**
  * Pull request'ы и issue репозитория в папке проекта: с GitHub через `gh`, под активной
  * учётной записью, а если у неё нет доступа к репозиторию — под той из остальных, у которой
  * он есть.
  */
 export class RepositoryReader {
-  /** Токен учётной записи gh, у которой есть доступ к репозиторию папки, если это не активная. */
-  private readonly accessTokens = new Map<string, string>()
+  /** Доступ к репозиторию папки, если он есть не у активной учётной записи gh. */
+  private readonly access = new Map<string, GitHubAccess>()
 
   constructor(
     private readonly shell: ShellEnvironment,
@@ -204,8 +211,12 @@ export class RepositoryReader {
   ) {}
 
   /** Первые страницы PR и issue — каждого списка не меньше, чем уже загружено. */
-  github(path: string, loaded?: GitHubCounts): Promise<RepositoryResult<GitHubOverview>> {
-    return this.withGitHubAccess(path, (token) => this.queryOverview(path, loaded, token))
+  async github(path: string, loaded?: GitHubCounts): Promise<RepositoryResult<GitHubOverview>> {
+    const result = await this.withGitHubAccess(path, (token) =>
+      this.queryOverview(path, loaded, token)
+    )
+    const account = this.access.get(path)?.login
+    return result.ok && account ? { ok: true, data: { ...result.data, account } } : result
   }
 
   moreGitHub<Kind extends GitHubKind>(
@@ -260,23 +271,23 @@ export class RepositoryReader {
     path: string,
     request: (token?: string) => Promise<Data>
   ): Promise<RepositoryResult<Data>> {
-    const remembered = this.accessTokens.get(path)
+    const remembered = this.access.get(path)?.token
     try {
       return { ok: true, data: await request(remembered) }
     } catch (error) {
       if (!isInaccessibleRepository(error)) {
         return { ok: false, error: classifyGitHubError(error) }
       }
-      this.accessTokens.delete(path)
+      this.access.delete(path)
       const tried = new Set(remembered ? [remembered] : [])
-      for await (const token of this.alternativeTokens(path, remembered === undefined)) {
-        if (tried.has(token)) {
+      for await (const access of this.alternativeAccess(path, remembered === undefined)) {
+        if (tried.has(access.token)) {
           continue
         }
-        tried.add(token)
+        tried.add(access.token)
         try {
-          const data = await request(token)
-          this.accessTokens.set(path, token)
+          const data = await request(access.token)
+          this.access.set(path, access)
           return { ok: true, data }
         } catch (retryError) {
           if (!isInaccessibleRepository(retryError)) {
@@ -290,21 +301,32 @@ export class RepositoryReader {
   }
 
   /**
-   * Токены, с которыми ещё можно попробовать запрос: сначала токен git этого репозитория,
-   * затем токены учётных записей gh. Активную пропускаем, если запрос с ней уже не удался.
+   * С чем ещё можно попробовать запрос: сначала токен git этого репозитория, затем токены
+   * учётных записей gh. Активную пропускаем, если запрос с ней уже не удался.
    */
-  private async *alternativeTokens(path: string, skipActive: boolean): AsyncGenerator<string> {
+  private async *alternativeAccess(
+    path: string,
+    skipActive: boolean
+  ): AsyncGenerator<GitHubAccess> {
+    const accounts = await this.accounts.list()
+    const tokens = new Map<string, string>()
+    for (const { login } of accounts) {
+      const token = await this.accounts.token(login)
+      if (token) {
+        tokens.set(login, token)
+      }
+    }
     const gitToken = await this.gitCredentialToken(path)
     if (gitToken) {
-      yield gitToken
+      // Токен git обычно выдаёт сам gh — тогда это одна из его учётных записей.
+      const login = [...tokens].find(([, token]) => token === gitToken)?.[0]
+      const active = accounts.find((account) => account.login === login)?.active ?? false
+      yield { token: gitToken, login: active ? undefined : login }
     }
-    for (const account of await this.accounts.list()) {
-      if (skipActive && account.active) {
-        continue
-      }
-      const token = await this.accounts.token(account.login)
-      if (token) {
-        yield token
+    for (const { login, active } of accounts) {
+      const token = tokens.get(login)
+      if (token && !(skipActive && active)) {
+        yield { token, login: active ? undefined : login }
       }
     }
   }
