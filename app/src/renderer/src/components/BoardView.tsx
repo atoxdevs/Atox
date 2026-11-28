@@ -57,10 +57,10 @@ const CLOCK_TICK_MS = 30_000
 const COLUMN_INFO: Record<BoardColumn, { title: string; hint: string }> = {
   backlog: { title: 'Backlog', hint: 'No open issues' },
   queue: { title: 'Queue', hint: 'Drop tasks for agents' },
-  progress: { title: 'In progress', hint: 'Agents at work show up here' },
-  review: { title: 'Review', hint: 'Pull requests being reviewed and fixed' },
-  ready: { title: 'Ready', hint: 'Checked and clean, waiting for you to merge' },
-  done: { title: 'Done', hint: 'Merged tasks leave the board after a day' }
+  progress: { title: 'In progress', hint: 'No agents working' },
+  review: { title: 'Review', hint: 'No pull requests' },
+  ready: { title: 'Ready', hint: 'Nothing to merge' },
+  done: { title: 'Done', hint: 'Nothing merged' }
 }
 
 /** Что агент делает на каждом шаге проверки: подпись на карточке. */

@@ -5300,8 +5300,10 @@ button.usage-indicator[data-warning='true']:hover {
   overflow-x: auto;
 }
 
+/* Колонки одной ширины: её не раздувает ни подсказка, ни карточка внутри. */
 .board-column {
-  flex: 1 0 var(--board-column-min-width);
+  flex: 1 1 0;
+  min-width: var(--board-column-min-width);
   max-width: var(--board-column-max-width);
   display: flex;
   flex-direction: column;
