@@ -226,6 +226,11 @@ export function registerIpcHandlers({
     return store.list()
   })
 
+  ipcMain.handle(IpcChannel.ProjectsPin, (_event, projectId: string, pinned: unknown) => {
+    store.setProjectPinned(projectId, pinned === true)
+    return store.list()
+  })
+
   ipcMain.handle(IpcChannel.ProjectsReveal, async (_event, projectId: string) => {
     const error = await shell.openPath(store.getProject(projectId).path)
     if (error) {
@@ -367,6 +372,11 @@ export function registerIpcHandlers({
 
   ipcMain.handle(IpcChannel.ChatsMove, (_event, chatId: string, toIndex: number) => {
     store.moveChat(chatId, toIndex)
+    return store.list()
+  })
+
+  ipcMain.handle(IpcChannel.ChatsPin, (_event, chatId: string, pinned: unknown) => {
+    store.setChatPinned(chatId, pinned === true)
     return store.list()
   })
 

@@ -113,6 +113,7 @@ const api: AtoxApi = {
     setSplitPosition: (projectId, position) =>
       ipcRenderer.invoke(IpcChannel.ProjectsSetSplitPosition, projectId, position),
     move: (projectId, toIndex) => ipcRenderer.invoke(IpcChannel.ProjectsMove, projectId, toIndex),
+    pin: (projectId, pinned) => ipcRenderer.invoke(IpcChannel.ProjectsPin, projectId, pinned),
     reveal: (projectId) => ipcRenderer.invoke(IpcChannel.ProjectsReveal, projectId)
   },
   spaces: {
@@ -155,6 +156,7 @@ const api: AtoxApi = {
     removeArchived: (chatId) => ipcRenderer.invoke(IpcChannel.ChatsRemoveArchived, chatId),
     rename: (chatId, title) => ipcRenderer.invoke(IpcChannel.ChatsRename, chatId, title),
     move: (chatId, toIndex) => ipcRenderer.invoke(IpcChannel.ChatsMove, chatId, toIndex),
+    pin: (chatId, pinned) => ipcRenderer.invoke(IpcChannel.ChatsPin, chatId, pinned),
     configure: (chatId, configuration) =>
       ipcRenderer.invoke(IpcChannel.ChatsConfigure, chatId, configuration),
     onChanged: (listener) => subscribe(IpcChannel.ProjectsChanged, listener)

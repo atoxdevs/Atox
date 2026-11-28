@@ -35,6 +35,8 @@ export interface Chat {
   worktree?: string
   /** Учётная запись `gh`, под которой агент ходит на GitHub; нет — активная. */
   githubAccount?: string
+  /** Закреплён: стоит наверху своего проекта, выше остальных чатов. Только у чатов верхнего уровня. */
+  pinned?: true
   createdAt: number
   /** Когда чат убрали в архив; есть только у чатов из `Project.archivedChats`. */
   archivedAt?: number
@@ -75,6 +77,8 @@ export interface Project {
   icon?: ProjectIcon
   /** Чаты, открытые рядом: у каждого проекта свои. */
   split?: ProjectSplit
+  /** Закреплён: стоит наверху своего пространства, выше остальных проектов. */
+  pinned?: true
   chats: Chat[]
   /**
    * Чаты в архиве: их нет в сайдбаре и у агентов, но история хранится, и чат можно вернуть.

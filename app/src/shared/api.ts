@@ -88,6 +88,8 @@ export interface AtoxApi {
     setSplitPosition(projectId: string, position: number): Promise<Project[]>
     /** Переносит проект на позицию `toIndex` в списке. */
     move(projectId: string, toIndex: number): Promise<Project[]>
+    /** Закрепляет проект наверху пространства или открепляет его. */
+    pin(projectId: string, pinned: boolean): Promise<Project[]>
     /** Открывает папку проекта в Finder. */
     reveal(projectId: string): Promise<void>
   }
@@ -154,6 +156,8 @@ export interface AtoxApi {
     rename(chatId: string, title: string): Promise<Project[]>
     /** Переносит чат на позицию `toIndex` среди чатов верхнего уровня его проекта. */
     move(chatId: string, toIndex: number): Promise<Project[]>
+    /** Закрепляет чат наверху проекта или открепляет его. */
+    pin(chatId: string, pinned: boolean): Promise<Project[]>
     /** Меняет агента, модель или эффорт чата. */
     configure(chatId: string, configuration: ChatConfiguration): Promise<Project[]>
     /** Список чатов изменился без участия окна — например, агент запустил помощника. */
@@ -468,6 +472,7 @@ export const IpcChannel = {
   ProjectsSetSplit: 'projects:set-split',
   ProjectsSetSplitPosition: 'projects:set-split-position',
   ProjectsMove: 'projects:move',
+  ProjectsPin: 'projects:pin',
   ProjectsReveal: 'projects:reveal',
   AgentsAvailable: 'agents:available',
   AgentsCatalog: 'agents:catalog',
@@ -485,6 +490,7 @@ export const IpcChannel = {
   ChatsRemoveArchived: 'chats:remove-archived',
   ChatsRename: 'chats:rename',
   ChatsMove: 'chats:move',
+  ChatsPin: 'chats:pin',
   ChatsConfigure: 'chats:configure',
   ProjectsChanged: 'projects:changed',
   ConversationsSnapshot: 'conversations:snapshot',

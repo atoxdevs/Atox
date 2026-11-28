@@ -932,6 +932,37 @@ ul {
   flex: 1;
 }
 
+/* Закреплённый чат или проект: тихая булавка у названия. */
+.pin-mark {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  opacity: 0.7;
+}
+
+/*
+ * Под последним закреплённым — тонкая черта, отделяющая остальные. Она снаружи элемента:
+ * у чата с помощниками внутри — карточка со своим фоном.
+ */
+.chat-group[data-pin-end='true'],
+.project-item[data-pin-end='true'] {
+  position: relative;
+  margin-bottom: calc(var(--row-spacing) * 2 + 1px);
+}
+
+.chat-group[data-pin-end='true']::after,
+.project-item[data-pin-end='true']::after {
+  content: '';
+  position: absolute;
+  right: var(--row-padding);
+  bottom: calc(-1 * var(--row-spacing) - 1px);
+  left: var(--row-padding);
+  height: 1px;
+  background: var(--color-border);
+  pointer-events: none;
+}
+
 .row--chat {
   height: auto;
   min-height: var(--row-height);

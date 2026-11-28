@@ -76,6 +76,8 @@ export function Sidebar({
   const canvasCount = canvases
     ? new Set(canvases.filter(({ archived }) => !archived).map(({ chatId }) => chatId)).size
     : undefined
+  // Закреплённые проекты идут первыми: их число — граница, где под ними черта.
+  const pinnedProjects = spaceProjects.filter(({ pinned }) => pinned).length
   // Пока тянут край, ширина живёт здесь; в настройки попадает только итоговая.
   const [draftWidth, setDraftWidth] = useState<number | null>(null)
   const width = draftWidth ?? sidebarWidth
@@ -129,8 +131,11 @@ export function Sidebar({
               items={spaceProjects}
               onMove={(id, toIndex) => void moveProject(id, toIndex)}
             >
-              {(project) => (
+              {(project, index) => (
                 <ProjectItem
+                  canMoveUp={Boolean(project.pinned) && index > 0}
+                  canMoveDown={Boolean(project.pinned) && index < pinnedProjects - 1}
+                  pinEnd={index === pinnedProjects - 1 && pinnedProjects < spaceProjects.length}
                   key={project.id}
                   project={project}
                   branch={branches[project.path] ?? null}
