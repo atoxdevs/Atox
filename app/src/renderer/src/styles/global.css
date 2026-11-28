@@ -8217,18 +8217,14 @@ a.settings__button {
   color: var(--color-text-muted);
 }
 
+/* Спиннер и рядом с ним кнопка «стоп»: она видна всегда. */
 .task-list__action {
-  display: grid;
+  display: flex;
   flex-shrink: 0;
-  place-items: center;
-  width: 22px;
+  align-items: center;
+  gap: 4px;
   height: 22px;
   margin: -3px -2px 0 0;
-}
-
-/* Спиннер и кнопка «стоп» делят одно место: на строке под мышкой или с фокусом — кнопка. */
-.task-list__action > * {
-  grid-area: 1 / 1;
 }
 
 .task-list__stop {
@@ -8238,7 +8234,6 @@ a.settings__button {
   height: 22px;
   border-radius: 6px;
   color: var(--color-text-muted);
-  opacity: 0;
 }
 
 .task-list__stop:hover {
@@ -8250,16 +8245,6 @@ a.settings__button {
   width: 11px;
   height: 11px;
   fill: currentColor;
-}
-
-.task-list__item:hover .task-list__stop,
-.task-list__stop:focus-visible {
-  opacity: 1;
-}
-
-.task-list__item:hover .task-list__spinner:has(+ .task-list__stop),
-.task-list__spinner:has(+ .task-list__stop:focus-visible) {
-  visibility: hidden;
 }
 
 .task-list__error {
