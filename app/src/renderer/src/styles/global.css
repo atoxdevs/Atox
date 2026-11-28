@@ -4141,10 +4141,6 @@ ul {
 }
 
 /* Раздел настроек «Agent CLIs». */
-.cli-settings__intro {
-  margin: 0 0 20px;
-}
-
 .cli-settings__output {
   max-height: 240px;
   padding: 8px 10px;
@@ -5609,13 +5605,6 @@ button.usage-indicator[data-warning='true']:hover {
   font-weight: 600;
 }
 
-.board__empty-text {
-  margin: 8px 0 0;
-  font-size: 13.5px;
-  line-height: 1.5;
-  color: var(--color-text-muted);
-}
-
 .board__empty-button {
   height: var(--board-control-height);
   margin-top: 20px;
@@ -5660,12 +5649,6 @@ button.usage-indicator[data-warning='true']:hover {
   margin: 0;
   font-size: 17px;
   font-weight: 600;
-}
-
-.modal__subtitle {
-  margin: 4px 0 0;
-  font-size: 13px;
-  color: var(--color-text-muted);
 }
 
 .modal__footer {
@@ -6084,12 +6067,6 @@ button.usage-indicator[data-warning='true']:hover {
   white-space: nowrap;
 }
 
-.start-task__hint {
-  margin: 0;
-  font-size: var(--font-size-small);
-  color: var(--color-text-secondary);
-}
-
 .start-task__author {
   margin: 6px 0 0;
   font-size: var(--font-size-small);
@@ -6117,19 +6094,9 @@ button.usage-indicator[data-warning='true']:hover {
 
 .start-task__check {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
   cursor: pointer;
-}
-
-.start-task__check .checkbox {
-  margin-top: 2px;
-}
-
-.start-task__check-text {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
 }
 
 .start-task__optional {

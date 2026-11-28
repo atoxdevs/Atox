@@ -116,7 +116,7 @@ export function AccountSettings() {
     return (
       <div className="settings__group">
         <p className="settings__description">
-          Install Claude Code or Codex to add accounts. Atox finds them in your PATH.
+          Install Claude Code or Codex to add accounts.
         </p>
       </div>
     )

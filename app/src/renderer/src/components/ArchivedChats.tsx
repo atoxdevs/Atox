@@ -29,12 +29,7 @@ export function ArchivedChats() {
       <div className="settings__group">
         <div className="settings__card">
           <div className="settings__row archived__empty">
-            <span className="settings__label">
-              <span>No archived chats</span>
-              <span className="settings__description">
-                Archived chats leave the sidebar and keep their history until you restore them.
-              </span>
-            </span>
+            <span className="settings__label">No archived chats</span>
           </div>
         </div>
       </div>

@@ -99,10 +99,6 @@ export function CommandSettings() {
             New command
           </button>
         )}
-        <p className="settings__note">
-          Type <code>/</code> in a chat to pick a command. Its prompt goes into the message field,
-          so you can add details before sending.
-        </p>
       </div>
     </div>
   )

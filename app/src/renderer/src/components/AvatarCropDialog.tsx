@@ -118,12 +118,9 @@ export function AvatarCropDialog({ file, onSave, onClose }: AvatarCropDialogProp
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="modal__header">
-          <div>
-            <h2 id="avatar-crop-title" className="modal__title">
-              Profile photo
-            </h2>
-            <p className="modal__subtitle">Drag to move, scroll to zoom.</p>
-          </div>
+          <h2 id="avatar-crop-title" className="modal__title">
+            Profile photo
+          </h2>
           <button type="button" className="icon-button" aria-label="Close" onClick={onClose}>
             <X className="icon" />
           </button>
