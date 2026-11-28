@@ -526,30 +526,32 @@ function ContinuedTurn({
  */
 function useContinuations(turn: TurnBlock | undefined, running: boolean): readonly Continuation[] {
   const key = turn?.key ?? null
+  // Когда закончилась последняя часть: при продолжении main может уже стереть это время.
+  const finish = turn && !running ? knownFinish(turn.user) : undefined
   const [state, setState] = useState<{
     key: string | null
     running: boolean
+    finish: number | undefined
     continuations: Continuation[]
-  }>({ key, running, continuations: [] })
+  }>({ key, running, finish, continuations: [] })
   if (state.key !== key) {
-    setState({ key, running, continuations: [] })
+    setState({ key, running, finish, continuations: [] })
   } else if (state.running !== running) {
     const from = state.continuations.at(-1)?.at ?? 0
     const resumed = running && turn !== undefined && turn.items.length > from
     setState({
       key,
       running,
+      finish: running ? state.finish : finish,
       continuations: resumed
         ? [
             ...state.continuations,
-            {
-              at: turn.items.length,
-              startedAt: Date.now(),
-              previousFinish: knownFinish(turn.user)
-            }
+            { at: turn.items.length, startedAt: Date.now(), previousFinish: state.finish }
           ]
         : state.continuations
     })
+  } else if (!running && finish !== undefined && finish !== state.finish) {
+    setState({ ...state, finish })
   }
   return state.key === key ? state.continuations : []
 }
