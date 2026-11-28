@@ -266,10 +266,6 @@ export function BoardView({ onOpenChat, onClose }: BoardViewProps) {
         <div className="board__empty">
           <GitHubMark className="board__empty-icon" />
           <h2 className="board__empty-title">Pick repositories for your board</h2>
-          <p className="board__empty-text">
-            Their open issues become tasks. Move a task to Queue, and an agent starts working on it
-            in its own git worktree, then opens a pull request.
-          </p>
           <button
             type="button"
             className="settings__button settings__button--primary board__empty-button"

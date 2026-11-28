@@ -26,12 +26,7 @@ function DevBuildVersion() {
   return (
     <div className="settings__row">
       <span className="settings__label">
-        <span>
-          Atox {__APP_VERSION__} · Dev build ({__BUILD_BRANCH__} @ {__BUILD_COMMIT__})
-        </span>
-        <span className="settings__description">
-          Dev builds don’t update automatically. Rebuild from pre-release to get changes.
-        </span>
+        Atox {__APP_VERSION__} · Dev build ({__BUILD_BRANCH__} @ {__BUILD_COMMIT__})
       </span>
     </div>
   )

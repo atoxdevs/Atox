@@ -151,16 +151,9 @@ export function ScreenSizeDialog({ mode, onSubmit, onClose }: ScreenSizeDialogPr
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="modal__header">
-          <div>
-            <h2 id={titleId} className="modal__title">
-              {mode === 'canvas' ? 'New canvas' : 'Add a blank screen'}
-            </h2>
-            <p className="modal__subtitle">
-              {mode === 'canvas'
-                ? 'A canvas of your own, without a chat. Link a chat or start an agent later.'
-                : 'An empty screen of the size you choose. Ask an agent to design it later.'}
-            </p>
-          </div>
+          <h2 id={titleId} className="modal__title">
+            {mode === 'canvas' ? 'New canvas' : 'Add a blank screen'}
+          </h2>
           <button type="button" className="icon-button" aria-label="Close" onClick={onClose}>
             <X className="icon" />
           </button>

@@ -116,7 +116,7 @@ export function AccountSettings() {
     return (
       <div className="settings__group">
         <p className="settings__description">
-          Install Claude Code or Codex to add accounts. Atox finds them in your PATH.
+          Install Claude Code or Codex to add accounts.
         </p>
       </div>
     )
@@ -219,12 +219,12 @@ export function AccountSettings() {
           </div>
         </div>
       ))}
-      <p className="settings__note" role={error ? 'alert' : undefined}>
-        {error ??
-          (signingIn !== null
-            ? 'Your browser may already be signed in to another account and confirm it without asking. To use a different one, copy the link and open it in a private window.'
-            : 'Extra accounts share chats, settings, skills and plugins with the main account — only the login is separate. Switch a chat’s account from its model menu.')}
-      </p>
+      {(error !== null || signingIn !== null) && (
+        <p className="settings__note" role={error ? 'alert' : undefined}>
+          {error ??
+            'Your browser may already be signed in to another account and confirm it without asking. To use a different one, copy the link and open it in a private window.'}
+        </p>
+      )}
     </div>
   )
 }
