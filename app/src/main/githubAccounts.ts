@@ -39,7 +39,7 @@ export class GitHubAccounts {
   /** Профили учётных записей: имя и id не меняются за время работы. */
   private readonly profiles = new Map<string, Promise<GitHubProfile | null>>()
   /** Идущий вход через браузер. */
-  private signIn: { child: ChildProcess; done: Promise<void> } | null = null
+  private signIn: { child: ChildProcess; done: Promise<void>; cancelled: boolean } | null = null
 
   constructor(private readonly shell: ShellEnvironment) {}
 
@@ -95,13 +95,17 @@ export class GitHubAccounts {
     )
     const done = new Promise<void>((resolve, reject) => {
       child.on('error', reject)
+      // Вход, который отменил сам пользователь, — не ошибка.
       child.on('exit', (code) =>
-        code === 0 ? resolve() : reject(new Error('GitHub sign-in did not finish'))
+        code === 0 || signIn.cancelled
+          ? resolve()
+          : reject(new Error('GitHub sign-in did not finish'))
       )
     })
     // Отказ до того, как его ждут, не должен ронять процесс.
     done.catch(() => undefined)
-    this.signIn = { child, done }
+    const signIn = { child, done, cancelled: false }
+    this.signIn = signIn
 
     return new Promise<GitHubSignIn>((resolve, reject) => {
       let output = ''
@@ -146,7 +150,10 @@ export class GitHubAccounts {
   }
 
   cancelSignIn(): void {
-    this.signIn?.child.kill()
+    if (this.signIn) {
+      this.signIn.cancelled = true
+      this.signIn.child.kill()
+    }
     this.signIn = null
   }
 
