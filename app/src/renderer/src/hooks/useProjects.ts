@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentId } from '../../../shared/agents'
 import type { ChatConfiguration } from '../../../shared/conversation'
-import { moveChatGroup, topLevelChats } from '../../../shared/chats'
-import { moveItemWithinGroup } from '../../../shared/list'
+import { moveChatGroup, moveProjectInSpace, topLevelChats } from '../../../shared/chats'
 import type { Project, Space } from '../../../shared/models'
 import type { ProjectColor } from '../../../shared/projectColors'
 import type { ProjectIcon } from '../../../shared/projectIcons'
@@ -104,6 +103,10 @@ export interface ProjectActions {
   /** Положение разделителя между чатами проекта, открытыми рядом. */
   setSplitPosition(projectId: string, position: number): Promise<void>
   moveProject(projectId: string, toIndex: number): Promise<void>
+  /** Закрепляет проект наверху пространства или открепляет его. */
+  pinProject(projectId: string, pinned: boolean): Promise<void>
+  /** Сдвигает проект на `delta` позиций в его пространстве — с клавиатуры, из меню. */
+  moveProjectBy(projectId: string, delta: number): Promise<void>
   revealProject(projectId: string): Promise<void>
   /** Без агента чат создаётся с агентом по умолчанию. Возвращает id нового чата. */
   createChat(projectId: string, agent?: AgentId): Promise<string>
@@ -118,6 +121,10 @@ export interface ProjectActions {
   removeArchivedChat(chatId: string): Promise<void>
   renameChat(chatId: string, title: string): Promise<void>
   moveChat(chatId: string, toIndex: number): Promise<void>
+  /** Закрепляет чат наверху проекта или открепляет его. */
+  pinChat(chatId: string, pinned: boolean): Promise<void>
+  /** Сдвигает чат на `delta` позиций среди чатов его проекта — с клавиатуры, из меню. */
+  moveChatBy(chatId: string, delta: number): Promise<void>
   /** Меняет агента, модель или эффорт чата. */
   configureChat(chatId: string, configuration: ChatConfiguration): Promise<void>
 }
@@ -374,13 +381,7 @@ export function useProjects(): { state: ProjectsState; actions: ProjectActions }
   const moveProject = useCallback(
     (projectId: string, toIndex: number) =>
       moveOptimistically(
-        (current) =>
-          moveItemWithinGroup(
-            current,
-            current.findIndex(({ id }) => id === projectId),
-            toIndex,
-            (a, b) => a.spaceId === b.spaceId
-          ),
+        (current) => moveProjectInSpace(current, projectId, toIndex),
         () => atox.projects.move(projectId, toIndex)
       ),
     [moveOptimistically]
@@ -459,6 +460,41 @@ export function useProjects(): { state: ProjectsState; actions: ProjectActions }
     [moveOptimistically]
   )
 
+  const pinChat = useCallback(
+    async (chatId: string, pinned: boolean) => applyProjects(await atox.chats.pin(chatId, pinned)),
+    [applyProjects]
+  )
+
+  const moveChatBy = useCallback(
+    async (chatId: string, delta: number) => {
+      for (const project of projectsRef.current) {
+        const index = topLevelChats(project.chats).findIndex(({ id }) => id === chatId)
+        if (index >= 0) {
+          return moveChat(chatId, index + delta)
+        }
+      }
+    },
+    [moveChat]
+  )
+
+  const moveProjectBy = useCallback(
+    async (projectId: string, delta: number) => {
+      const project = projectsRef.current.find(({ id }) => id === projectId)
+      const space = projectsRef.current.filter(({ spaceId }) => spaceId === project?.spaceId)
+      const index = space.findIndex(({ id }) => id === projectId)
+      if (index >= 0) {
+        await moveProject(projectId, index + delta)
+      }
+    },
+    [moveProject]
+  )
+
+  const pinProject = useCallback(
+    async (projectId: string, pinned: boolean) =>
+      applyProjects(await atox.projects.pin(projectId, pinned)),
+    [applyProjects]
+  )
+
   const configureChat = useCallback(
     async (chatId: string, configuration: ChatConfiguration) =>
       applyProjects(await atox.chats.configure(chatId, configuration)),
@@ -494,6 +530,10 @@ export function useProjects(): { state: ProjectsState; actions: ProjectActions }
       removeArchivedChat,
       renameChat,
       moveChat,
+      pinChat,
+      pinProject,
+      moveChatBy,
+      moveProjectBy,
       configureChat
     }),
     [
@@ -522,6 +562,10 @@ export function useProjects(): { state: ProjectsState; actions: ProjectActions }
       removeArchivedChat,
       renameChat,
       moveChat,
+      pinChat,
+      pinProject,
+      moveChatBy,
+      moveProjectBy,
       configureChat
     ]
   )

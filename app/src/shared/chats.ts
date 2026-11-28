@@ -1,5 +1,5 @@
 import type { Chat, Project } from './models'
-import { moveItem } from './list'
+import { clampToGroup, moveItem, moveItemWithinGroup } from './list'
 
 /**
  * Чаты проекта хранятся одним списком: за каждым чатом пользователя сразу идут его дочерние
@@ -31,6 +31,45 @@ function withWorkers(chats: readonly Chat[], topLevel: readonly Chat[]): Chat[] 
   return topLevel.flatMap((chat) => [chat, ...workerChats(chats, chat.id)])
 }
 
+/** Закреплены оба или оба нет: закреплённые и остальные переставляются только среди своих. */
+export function samePinning(a: { pinned?: true }, b: { pinned?: true }): boolean {
+  return Boolean(a.pinned) === Boolean(b.pinned)
+}
+
+/** Сколько закреплённых в начале списка. */
+function pinnedCount(items: readonly { pinned?: true }[]): number {
+  return items.filter(({ pinned }) => pinned).length
+}
+
+/** Добавляет чат верхнего уровня под закреплёнными — наверх остальных, как новый. */
+export function insertTopLevelChat(chats: readonly Chat[], chat: Chat, workers: Chat[] = []): Chat[] {
+  const topLevel = topLevelChats(chats)
+  const at = pinnedCount(topLevel)
+  return withWorkers(
+    [...chats, chat, ...workers],
+    [...topLevel.slice(0, at), chat, ...topLevel.slice(at)]
+  )
+}
+
+/**
+ * Закрепляет чат верхнего уровня — в конец закреплённых — или открепляет — наверх остальных.
+ * Помощники переезжают вместе с ним. `null` — менять нечего.
+ */
+export function pinChatInList(chats: readonly Chat[], chatId: string, pinned: boolean): Chat[] | null {
+  const chat = chats.find(({ id }) => id === chatId)
+  if (!chat || isWorkerChat(chat) || Boolean(chat.pinned) === pinned) {
+    return null
+  }
+  const { pinned: _pinned, ...unpinned } = chat
+  const changed: Chat = pinned ? { ...chat, pinned: true } : unpinned
+  const others = topLevelChats(chats).filter(({ id }) => id !== chatId)
+  const at = pinnedCount(others)
+  return withWorkers(
+    chats.map((other) => (other.id === chatId ? changed : other)),
+    [...others.slice(0, at), changed, ...others.slice(at)]
+  )
+}
+
 /** Добавляет дочерний чат (помощника или ответвление) в конец группы его чата. */
 export function insertWorkerChat(chats: readonly Chat[], worker: Chat): Chat[] {
   return withWorkers([...chats, worker], topLevelChats(chats))
@@ -46,17 +85,21 @@ export function moveChatGroup(
   toIndex: number
 ): Chat[] | null {
   const topLevel = topLevelChats(chats)
-  const moved = moveItem(
-    topLevel,
-    topLevel.findIndex(({ id }) => id === chatId),
-    toIndex
-  )
+  const fromIndex = topLevel.findIndex(({ id }) => id === chatId)
+  const chat = topLevel[fromIndex]
+  if (!chat) {
+    return null
+  }
+  const moved = moveItem(topLevel, fromIndex, clampToGroup(topLevel, chat, toIndex, samePinning))
   return moved && withWorkers(chats, moved)
 }
 
-/** Чаты без удалённого; его помощники и ответвления становятся обычными чатами и остаются на месте. */
+/**
+ * Чаты без удалённого; его помощники и ответвления становятся обычными чатами. Они остаются
+ * на месте, а у закреплённого чата — уходят под закреплённые: сами они не закреплены.
+ */
 export function removeChatFromList(chats: readonly Chat[], chatId: string): Chat[] {
-  return chats.flatMap((chat) => {
+  const remaining = chats.flatMap((chat) => {
     if (chat.id === chatId) {
       return []
     }
@@ -66,6 +109,11 @@ export function removeChatFromList(chats: readonly Chat[], chatId: string): Chat
     }
     return [chat]
   })
+  const topLevel = topLevelChats(remaining)
+  return withWorkers(remaining, [
+    ...topLevel.filter(({ pinned }) => pinned),
+    ...topLevel.filter(({ pinned }) => !pinned)
+  ])
 }
 
 /** Чаты в архиве проекта; у проектов прежних версий архива нет. */
@@ -85,4 +133,55 @@ export function chatGroup(chats: readonly Chat[], chatId: string): Chat[] {
 export function archiveEntries(archived: readonly Chat[]): Chat[] {
   const archivedIds = new Set(archived.map(({ id }) => id))
   return archived.filter((chat) => !chat.parentChatId || !archivedIds.has(chat.parentChatId))
+}
+
+/**
+ * Переносит проект на позицию `toIndex` в списке его пространства; закреплённые остаются
+ * наверху, остальные — под ними. `null` — переносить нечего.
+ */
+export function moveProjectInSpace(
+  projects: readonly Project[],
+  projectId: string,
+  toIndex: number
+): Project[] | null {
+  const fromIndex = projects.findIndex(({ id }) => id === projectId)
+  const project = projects[fromIndex]
+  if (!project) {
+    return null
+  }
+  const space = projects.filter(({ spaceId }) => spaceId === project.spaceId)
+  return moveItemWithinGroup(
+    projects,
+    fromIndex,
+    clampToGroup(space, project, toIndex, samePinning),
+    (a, b) => a.spaceId === b.spaceId
+  )
+}
+
+/**
+ * Закрепляет проект — в конец закреплённых его пространства — или открепляет — наверх
+ * остальных. `null` — менять нечего.
+ */
+export function pinProjectInList(
+  projects: readonly Project[],
+  projectId: string,
+  pinned: boolean
+): Project[] | null {
+  const project = projects.find(({ id }) => id === projectId)
+  if (!project || Boolean(project.pinned) === pinned) {
+    return null
+  }
+  const { pinned: _pinned, ...unpinned } = project
+  const changed: Project = pinned ? { ...project, pinned: true } : unpinned
+  const next = projects.map((other) => (other.id === projectId ? changed : other))
+  const space = next.filter(({ spaceId }) => spaceId === project.spaceId)
+  const others = space.filter(({ id }) => id !== projectId)
+  return (
+    moveItemWithinGroup(
+      next,
+      next.indexOf(changed),
+      pinnedCount(others),
+      (a, b) => a.spaceId === b.spaceId
+    ) ?? next
+  )
 }

@@ -8,6 +8,8 @@ import {
   type MouseEvent
 } from 'react'
 import {
+  ArrowDown,
+  ArrowUp,
   Copy,
   Folder,
   FolderMinus,
@@ -15,6 +17,8 @@ import {
   GitPullRequest,
   Layers,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   Shapes,
   SquarePen
@@ -58,6 +62,11 @@ interface ProjectItemProps {
   activeChatId: string | null
   /** Чаты на экране, если они из этого проекта; иначе пусто. */
   visibleChatIds: readonly string[]
+  /** Закреплённый проект можно сдвинуть выше или ниже среди закреплённых. */
+  canMoveUp?: boolean
+  canMoveDown?: boolean
+  /** Последний закреплённый проект: под ним черта, отделяющая остальные. */
+  pinEnd?: boolean
 }
 
 /**
@@ -70,7 +79,10 @@ export const ProjectItem = memo(function ProjectItem({
   onOpenRepository,
   spaces,
   activeChatId,
-  visibleChatIds
+  visibleChatIds,
+  canMoveUp = false,
+  canMoveDown = false,
+  pinEnd = false
 }: ProjectItemProps) {
   const {
     createChat,
@@ -80,7 +92,9 @@ export const ProjectItem = memo(function ProjectItem({
     moveProjectToSpace,
     revealProject,
     removeProject,
-    moveChat
+    moveChat,
+    pinProject,
+    moveProjectBy
   } = useProjectActions()
   // При запуске проекты свёрнуты, кроме проекта открытого чата (его раскрывает эффект ниже):
   // список остаётся коротким, а раскрытие не запоминается.
@@ -113,6 +127,8 @@ export const ProjectItem = memo(function ProjectItem({
     [project.chats]
   )
   const topLevel = useMemo(() => chatGroups.map(({ chat }) => chat), [chatGroups])
+  // Закреплённые чаты идут первыми: их число — граница, где под ними черта.
+  const pinnedChats = useMemo(() => topLevel.filter(({ pinned }) => pinned).length, [topLevel])
   const workersByChatId = useMemo(
     () => new Map(chatGroups.map(({ chat, workers }) => [chat.id, workers])),
     [chatGroups]
@@ -147,6 +163,13 @@ export const ProjectItem = memo(function ProjectItem({
             ]
           : []),
         { type: 'separator' },
+        ...(project.pinned
+          ? [
+              { action: 'unpin', label: 'Unpin', icon: <PinOff /> },
+              ...(canMoveUp ? [{ action: 'move-up', label: 'Move Up', icon: <ArrowUp /> }] : []),
+              ...(canMoveDown ? [{ action: 'move-down', label: 'Move Down', icon: <ArrowDown /> }] : [])
+            ]
+          : [{ action: 'pin', label: 'Pin', icon: <Pin /> }]),
         { action: 'rename', label: 'Rename', icon: <Pencil /> },
         colorSubmenu(project.color),
         { action: 'icon', label: 'Icon…', icon: <Shapes /> },
@@ -186,6 +209,14 @@ export const ProjectItem = memo(function ProjectItem({
       case 'repository':
         onOpenRepository(project.id)
         break
+      case 'pin':
+      case 'unpin':
+        void pinProject(project.id, action === 'pin')
+        break
+      case 'move-up':
+      case 'move-down':
+        void moveProjectBy(project.id, action === 'move-up' ? -1 : 1)
+        break
       case 'rename':
         setRenaming(true)
         break
@@ -212,7 +243,7 @@ export const ProjectItem = memo(function ProjectItem({
     : undefined
 
   return (
-    <li {...itemProps}>
+    <li className="project-item" data-pin-end={pinEnd} {...itemProps}>
       <div
         className="row row--project"
         data-colored={Boolean(color)}
@@ -244,6 +275,7 @@ export const ProjectItem = memo(function ProjectItem({
           >
             <ProjectGlyph className={glyphClass} />
             <span className="row__label">{project.name}</span>
+            {project.pinned && <Pin className="pin-mark" aria-label="Pinned" />}
           </button>
         )}
         <button
@@ -270,7 +302,7 @@ export const ProjectItem = memo(function ProjectItem({
         <div className="project-chats__content">
           {project.chats.length > 0 && (
             <SortableList items={topLevel} onMove={(id, toIndex) => void moveChat(id, toIndex)}>
-              {(chat) => {
+              {(chat, index) => {
                 const workers = workersByChatId.get(chat.id) ?? NO_WORKERS
                 const inGroup = (id: string) =>
                   id === chat.id || workers.some((worker) => worker.id === id)
@@ -284,6 +316,9 @@ export const ProjectItem = memo(function ProjectItem({
                     // Рядом открываются чаты того проекта, где чат в фокусе: раскладка у каждого
                     // проекта своя.
                     canOpenBesideActive={activeChatId !== null}
+                    canMoveUp={Boolean(chat.pinned) && index > 0}
+                    canMoveDown={Boolean(chat.pinned) && index < pinnedChats - 1}
+                    pinEnd={index === pinnedChats - 1 && pinnedChats < topLevel.length}
                   />
                 )
               }}
