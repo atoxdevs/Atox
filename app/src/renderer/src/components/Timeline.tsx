@@ -40,9 +40,23 @@ type CompactionItem = Extract<TimelineItem, { kind: 'compaction' }>
 type Block =
   | { type: 'user'; item: UserItem }
   /** Ответ на сообщение: всё, что агент делал и писал, пока отвечал. */
-  | { type: 'turn'; key: string; user: UserItem; items: TimelineItem[] }
+  | TurnBlock
   /** Запись до первого сообщения в чате. */
   | { type: 'entry'; item: TimelineItem }
+
+type TurnBlock = { type: 'turn'; key: string; user: UserItem; items: TimelineItem[] }
+
+/**
+ * Агент сам продолжил уже законченный ответ — например, когда пришёл результат фоновой задачи.
+ * Законченная часть остаётся свёрнутой, а продолжение идёт под ней отдельным ответом.
+ */
+interface Continuation {
+  /** С какого элемента ответа начинается продолжение. */
+  at: number
+  startedAt: number
+  /** Когда закончилась предыдущая часть; нет — неизвестно. */
+  previousFinish: number | undefined
+}
 
 /**
  * Что в законченном ответе сворачивается в «Worked for»: промежуточный текст агента, его
@@ -67,13 +81,6 @@ const FRESH_MESSAGE_MS = 2000
 /** Как часто обновлять секундомер работающего агента. */
 const CLOCK_INTERVAL_MS = 1000
 
-/**
- * Сколько законченный ответ остаётся развёрнутым, прежде чем свернуться в «Worked for». Claude
- * может закончить ход и тут же продолжить сам — например, когда пришёл результат фоновой
- * задачи. Без паузы ответ в этот миг сворачивался и разворачивался обратно: текст пропадал.
- */
-const FOLD_DELAY_MS = 3000
-
 interface TimelineProps {
   chatId: string
   items: readonly TimelineItem[]
@@ -96,7 +103,7 @@ export const Timeline = memo(function Timeline({
 }: TimelineProps) {
   const blocks = useMemo(() => buildBlocks(items), [items])
   const lastTurn = blocks.findLast((block) => block.type === 'turn')
-  const unfolded = useFoldDelay(running)
+  const continuations = useContinuations(lastTurn, running)
   return (
     <div className="timeline">
       {blocks.map((block) => {
@@ -106,16 +113,26 @@ export const Timeline = memo(function Timeline({
           case 'entry':
             return <TimelineEntry key={block.item.id} chatId={chatId} item={block.item} />
           case 'turn':
+            if (block === lastTurn && continuations.length > 0) {
+              return (
+                <ContinuedTurn
+                  key={block.key}
+                  chatId={chatId}
+                  block={block}
+                  continuations={continuations}
+                  running={running}
+                  tokens={turnTokens}
+                  visible={visible}
+                />
+              )
+            }
             return (
               <Turn
                 key={block.key}
                 chatId={chatId}
                 user={block.user}
                 items={block.items}
-                // Агент мог продолжить сам — после фоновой задачи, — когда ответ уже закончен:
-                // его работа всё равно относится к последнему сообщению и видна по ходу.
                 live={running && block === lastTurn}
-                unfolded={unfolded && block === lastTurn}
                 tokens={turnTokens}
                 visible={visible}
               />
@@ -393,8 +410,6 @@ interface TurnProps {
   items: readonly TimelineItem[]
   /** Агент ещё отвечает на это сообщение. */
   live: boolean
-  /** Ответ только что закончился и ещё не свёрнут: агент может тут же продолжить. */
-  unfolded: boolean
   tokens: number
   visible: boolean
 }
@@ -404,8 +419,8 @@ interface TurnProps {
  * Законченный ответ — то, что агент написал после последнего действия (`answerIndices`), а
  * работа до него свёрнута в «Worked for». Остановленный ответ не сворачивается: всё, что агент успел, остаётся.
  */
-function Turn({ chatId, user, items, live, unfolded, tokens, visible }: TurnProps) {
-  if (live || unfolded || user.stopped) {
+function Turn({ chatId, user, items, live, tokens, visible }: TurnProps) {
+  if (live || user.stopped) {
     return (
       <>
         <WorkLog chatId={chatId} items={items} />
@@ -452,27 +467,93 @@ function StoppedNote({ user }: { user: UserItem }) {
   )
 }
 
+interface ContinuedTurnProps {
+  chatId: string
+  block: TurnBlock
+  continuations: readonly Continuation[]
+  running: boolean
+  tokens: number
+  visible: boolean
+}
+
 /**
- * Развёрнут ли последний ответ: пока агент работает и ещё `FOLD_DELAY_MS` после. Пауза
- * считается от момента, когда агент перестал работать, и начинается заново, если он снова
- * взялся и снова закончил. Чат, открытый уже после ответа, показывает его сразу свёрнутым.
+ * Ответ, который агент сам продолжил после того, как закончил: каждая часть — свой ответ со
+ * своим «Worked for», а работает только последняя.
  */
-function useFoldDelay(running: boolean): boolean {
-  const [wasRunning, setWasRunning] = useState(running)
-  const [stoppedAt, setStoppedAt] = useState<number | null>(null)
-  // Состояние меняется прямо при отрисовке, а не в эффекте: иначе на один кадр ответ свернулся бы.
-  if (wasRunning !== running) {
-    setWasRunning(running)
-    setStoppedAt(running ? null : Date.now())
-  }
-  useEffect(() => {
-    if (stoppedAt === null) {
-      return
+function ContinuedTurn({
+  chatId,
+  block,
+  continuations,
+  running,
+  tokens,
+  visible
+}: ContinuedTurnProps) {
+  const { user, items } = block
+  const bounds = [0, ...continuations.map(({ at }) => at), items.length]
+  const last = continuations.length
+  return Array.from({ length: last + 1 }, (_, index) => index).map((index) => {
+    const part = items.slice(bounds[index], bounds[index + 1])
+    const live = running && index === last
+    if (part.length === 0 && !live) {
+      return null
     }
-    const timer = setTimeout(() => setStoppedAt(null), FOLD_DELAY_MS)
-    return () => clearTimeout(timer)
-  }, [stoppedAt])
-  return running || stoppedAt !== null
+    const finishedAt = index === last ? user.finishedAt : continuations[index].previousFinish
+    const partUser: UserItem = {
+      ...user,
+      createdAt: index === 0 ? user.createdAt : continuations[index - 1].startedAt,
+      finishedAt,
+      stopped: index === last ? user.stopped : undefined
+    }
+    return (
+      <Turn
+        key={`${block.key}:${index}`}
+        chatId={chatId}
+        user={partUser}
+        items={part}
+        live={live}
+        tokens={tokens}
+        visible={visible}
+      />
+    )
+  })
+}
+
+/**
+ * Продолжения последнего ответа: агент снова заработал, хотя нового сообщения не было. Ответ
+ * сворачивается сразу, как агент закончил, и после этого уже не разворачивается обратно.
+ * Состояние меняется прямо при отрисовке, а не в эффекте: иначе на кадр ответ развернулся бы.
+ * Чат, открытый заново, показывает ответ целиком свёрнутым.
+ */
+function useContinuations(turn: TurnBlock | undefined, running: boolean): readonly Continuation[] {
+  const key = turn?.key ?? null
+  // Когда закончилась последняя часть: при продолжении main может уже стереть это время.
+  const finish = turn && !running ? knownFinish(turn.user) : undefined
+  const [state, setState] = useState<{
+    key: string | null
+    running: boolean
+    finish: number | undefined
+    continuations: Continuation[]
+  }>({ key, running, finish, continuations: [] })
+  if (state.key !== key) {
+    setState({ key, running, finish, continuations: [] })
+  } else if (state.running !== running) {
+    const from = state.continuations.at(-1)?.at ?? 0
+    const resumed = running && turn !== undefined && turn.items.length > from
+    setState({
+      key,
+      running,
+      finish: running ? state.finish : finish,
+      continuations: resumed
+        ? [
+            ...state.continuations,
+            { at: turn.items.length, startedAt: Date.now(), previousFinish: state.finish }
+          ]
+        : state.continuations
+    })
+  } else if (!running && finish !== undefined && finish !== state.finish) {
+    setState({ ...state, finish })
+  }
+  return state.key === key ? state.continuations : []
 }
 
 /**
