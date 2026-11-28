@@ -33,6 +33,29 @@ export function SettingsAppearance() {
       <div className="settings__card">
         <div className="settings__row">
           <span className="settings__label">
+            <span>Sidebar buttons</span>
+            <span className="settings__description">
+              Show the buttons above the projects as rows with labels or as a row of icons.
+            </span>
+          </span>
+          <div className="segmented" role="radiogroup" aria-label="Sidebar buttons">
+            {SIDEBAR_BUTTON_OPTIONS.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                role="radio"
+                aria-checked={sidebarButtons === id}
+                className="segmented__item"
+                onClick={() => void atox.settings.update({ sidebarButtons: id })}
+              >
+                <Icon className="segmented__icon" />
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="settings__row">
+          <span className="settings__label">
             <span>Theme</span>
             <span className="settings__description">
               Follow the system or always use a light or dark window.
@@ -74,29 +97,6 @@ export function SettingsAppearance() {
                 style={{ '--surface-pick': `light-dark(${light}, ${dark})` } as CSSProperties}
                 onClick={() => void atox.settings.update({ surface: id })}
               />
-            ))}
-          </div>
-        </div>
-        <div className="settings__row">
-          <span className="settings__label">
-            <span>Sidebar buttons</span>
-            <span className="settings__description">
-              Show the buttons above the projects as rows with labels or as a row of icons.
-            </span>
-          </span>
-          <div className="segmented" role="radiogroup" aria-label="Sidebar buttons">
-            {SIDEBAR_BUTTON_OPTIONS.map(({ id, label, icon: Icon }) => (
-              <button
-                key={id}
-                type="button"
-                role="radio"
-                aria-checked={sidebarButtons === id}
-                className="segmented__item"
-                onClick={() => void atox.settings.update({ sidebarButtons: id })}
-              >
-                <Icon className="segmented__icon" />
-                {label}
-              </button>
             ))}
           </div>
         </div>
