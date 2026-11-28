@@ -56,29 +56,6 @@ export function SettingsAppearance() {
         </div>
         <div className="settings__row">
           <span className="settings__label">
-            <span>Background</span>
-            <span className="settings__description">
-              The color of the window and the chat, in the light and the dark theme.
-            </span>
-          </span>
-          <div className="accent-swatches" role="radiogroup" aria-label="Background">
-            {SURFACES.map(({ id, name, light, dark }) => (
-              <button
-                key={id}
-                type="button"
-                role="radio"
-                aria-checked={surface === id}
-                aria-label={name}
-                title={name}
-                className="surface-swatch"
-                style={{ '--surface-pick': `light-dark(${light}, ${dark})` } as CSSProperties}
-                onClick={() => void atox.settings.update({ surface: id })}
-              />
-            ))}
-          </div>
-        </div>
-        <div className="settings__row">
-          <span className="settings__label">
             <span>Sidebar buttons</span>
             <span className="settings__description">
               Show the buttons above the projects as rows with labels or as a row of icons.
@@ -97,6 +74,29 @@ export function SettingsAppearance() {
                 <Icon className="segmented__icon" />
                 {label}
               </button>
+            ))}
+          </div>
+        </div>
+        <div className="settings__row">
+          <span className="settings__label">
+            <span>Background</span>
+            <span className="settings__description">
+              The color of the window and the chat, in the light and the dark theme.
+            </span>
+          </span>
+          <div className="accent-swatches" role="radiogroup" aria-label="Background">
+            {SURFACES.map(({ id, name, light, dark }) => (
+              <button
+                key={id}
+                type="button"
+                role="radio"
+                aria-checked={surface === id}
+                aria-label={name}
+                title={name}
+                className="surface-swatch"
+                style={{ '--surface-pick': `light-dark(${light}, ${dark})` } as CSSProperties}
+                onClick={() => void atox.settings.update({ surface: id })}
+              />
             ))}
           </div>
         </div>
