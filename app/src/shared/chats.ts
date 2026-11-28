@@ -94,9 +94,12 @@ export function moveChatGroup(
   return moved && withWorkers(chats, moved)
 }
 
-/** Чаты без удалённого; его помощники и ответвления становятся обычными чатами и остаются на месте. */
+/**
+ * Чаты без удалённого; его помощники и ответвления становятся обычными чатами. Они остаются
+ * на месте, а у закреплённого чата — уходят под закреплённые: сами они не закреплены.
+ */
 export function removeChatFromList(chats: readonly Chat[], chatId: string): Chat[] {
-  return chats.flatMap((chat) => {
+  const remaining = chats.flatMap((chat) => {
     if (chat.id === chatId) {
       return []
     }
@@ -106,6 +109,11 @@ export function removeChatFromList(chats: readonly Chat[], chatId: string): Chat
     }
     return [chat]
   })
+  const topLevel = topLevelChats(remaining)
+  return withWorkers(remaining, [
+    ...topLevel.filter(({ pinned }) => pinned),
+    ...topLevel.filter(({ pinned }) => !pinned)
+  ])
 }
 
 /** Чаты в архиве проекта; у проектов прежних версий архива нет. */

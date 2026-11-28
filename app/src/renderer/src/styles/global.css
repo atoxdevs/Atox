@@ -946,6 +946,7 @@ ul {
  * у чата с помощниками внутри — карточка со своим фоном.
  */
 .chat-group[data-pin-end='true'],
+.chat-group[data-has-workers='true'][data-pin-end='true'],
 .project-item[data-pin-end='true'] {
   position: relative;
   margin-bottom: calc(var(--row-spacing) * 2 + 1px);
