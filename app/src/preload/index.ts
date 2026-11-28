@@ -304,7 +304,13 @@ const api: AtoxApi = {
   },
   github: {
     accounts: () => ipcRenderer.invoke(IpcChannel.GitHubAccounts),
-    activate: (login) => ipcRenderer.invoke(IpcChannel.GitHubActivate, login)
+    activate: (login) => ipcRenderer.invoke(IpcChannel.GitHubActivate, login),
+    signOut: (login) => ipcRenderer.invoke(IpcChannel.GitHubSignOut, login),
+    signIn: () => ipcRenderer.invoke(IpcChannel.GitHubSignIn),
+    waitSignIn: () => ipcRenderer.invoke(IpcChannel.GitHubWaitSignIn),
+    cancelSignIn: () => ipcRenderer.invoke(IpcChannel.GitHubCancelSignIn),
+    commitIdentity: () => ipcRenderer.invoke(IpcChannel.GitHubCommitIdentity),
+    useActiveIdentity: () => ipcRenderer.invoke(IpcChannel.GitHubUseActiveIdentity)
   },
   board: {
     get: () => ipcRenderer.invoke(IpcChannel.BoardGet),
