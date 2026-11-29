@@ -20,7 +20,7 @@ const MODIFIERS = [restrictToVerticalAxis, restrictToParentElement]
 interface SortableListProps<Item extends { id: string }> {
   items: readonly Item[]
   onMove(id: string, toIndex: number): void
-  children(item: Item): ReactNode
+  children(item: Item, index: number): ReactNode
 }
 
 /**
@@ -51,7 +51,7 @@ export function SortableList<Item extends { id: string }>({
       onDragEnd={handleDragEnd}
     >
       <SortableContext items={ids} strategy={verticalListSortingStrategy}>
-        <ul>{items.map(children)}</ul>
+        <ul>{items.map((item, index) => children(item, index))}</ul>
       </SortableContext>
     </DndContext>
   )

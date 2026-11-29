@@ -1,5 +1,5 @@
 import { basename } from 'node:path'
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import { IpcChannel, type GitBranches, type TerminalSize } from '../shared/api'
 import {
   isChatCommand,
@@ -226,6 +226,11 @@ export function registerIpcHandlers({
     return store.list()
   })
 
+  ipcMain.handle(IpcChannel.ProjectsPin, (_event, projectId: string, pinned: unknown) => {
+    store.setProjectPinned(projectId, pinned === true)
+    return store.list()
+  })
+
   ipcMain.handle(IpcChannel.ProjectsReveal, async (_event, projectId: string) => {
     const error = await shell.openPath(store.getProject(projectId).path)
     if (error) {
@@ -367,6 +372,11 @@ export function registerIpcHandlers({
 
   ipcMain.handle(IpcChannel.ChatsMove, (_event, chatId: string, toIndex: number) => {
     store.moveChat(chatId, toIndex)
+    return store.list()
+  })
+
+  ipcMain.handle(IpcChannel.ChatsPin, (_event, chatId: string, pinned: unknown) => {
+    store.setChatPinned(chatId, pinned === true)
     return store.list()
   })
 
@@ -624,6 +634,34 @@ export function registerIpcHandlers({
     await githubAccounts.activate(login)
     return githubAccounts.list()
   })
+  ipcMain.handle(IpcChannel.GitHubSignOut, async (event, login: unknown) => {
+    if (typeof login !== 'string') {
+      throw new Error('Invalid GitHub account')
+    }
+    const confirmed = await confirm(BrowserWindow.fromWebContents(event.sender), {
+      message: `Sign out of ${login}?`,
+      detail: 'gh, git and agents on this Mac stop using this account.',
+      confirmLabel: 'Sign Out'
+    })
+    if (!confirmed) {
+      return null
+    }
+    await githubAccounts.signOut(login)
+    return githubAccounts.list()
+  })
+  ipcMain.handle(IpcChannel.GitHubSignIn, async () => {
+    const signIn = await githubAccounts.startSignIn()
+    clipboard.writeText(signIn.code)
+    void shell.openExternal(signIn.url)
+    return signIn
+  })
+  ipcMain.handle(IpcChannel.GitHubWaitSignIn, async () => {
+    await githubAccounts.waitSignIn()
+    return githubAccounts.list()
+  })
+  ipcMain.handle(IpcChannel.GitHubCancelSignIn, () => githubAccounts.cancelSignIn())
+  ipcMain.handle(IpcChannel.GitHubCommitIdentity, () => githubAccounts.commitIdentity())
+  ipcMain.handle(IpcChannel.GitHubUseActiveIdentity, () => githubAccounts.useActiveIdentity())
 
   ipcMain.handle(IpcChannel.BoardGet, () => board.state())
   ipcMain.handle(IpcChannel.BoardRefresh, () => board.refresh())

@@ -57,6 +57,9 @@ export const ChatView = memo(function ChatView({
   // Пользователь внизу ленты: новые сообщения прокручивают её; отлистал вверх — не мешаем читать.
   const stickToBottom = useRef(scrollPositions.get(chatId)?.stickToBottom ?? true)
   const lastScrollTop = useRef(0)
+  // Сколько ленты ниже окна — по последней прокрутке или отрисовке, и шёл ли тогда ответ.
+  const fromBottom = useRef(0)
+  const wasRunning = useRef(conversation.running)
   // Сохранённое положение ещё не вернули: пока лента грузится, её положение ничего не значит
   // и не должно затереть сохранённое.
   const restoringPosition = useRef(scrollPositions.has(chatId))
@@ -74,11 +77,12 @@ export const ChatView = memo(function ChatView({
       // Скрытый чат: у ленты нет размеров, и положение ничего не значит.
       return
     }
-    const fromBottom = scrollHeight - scrollTop - clientHeight
+    const below = scrollHeight - scrollTop - clientHeight
+    fromBottom.current = below
     const movedDown = scrollTop > lastScrollTop.current
     const movedUp = scrollTop < lastScrollTop.current
     lastScrollTop.current = scrollTop
-    if (fromBottom <= AT_BOTTOM_PX || (movedDown && fromBottom <= STICK_TO_BOTTOM_PX)) {
+    if (below <= AT_BOTTOM_PX || (movedDown && below <= STICK_TO_BOTTOM_PX)) {
       stickToBottom.current = true
     } else if (movedUp) {
       stickToBottom.current = false
@@ -125,9 +129,18 @@ export const ChatView = memo(function ChatView({
   }, [chatId, visible, conversation.loading])
 
   useLayoutEffect(() => {
-    if (visible) {
+    const scroller = scrollRef.current
+    if (visible && scroller) {
+      // Ответ закончился и свернулся: работа над ним пропала, а сам ответ — внизу ленты.
+      // Читающий выше не должен потерять его из виду: держим прежнее расстояние до низа.
+      if (wasRunning.current && !conversation.running && !stickToBottom.current) {
+        scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - fromBottom.current
+        lastScrollTop.current = scroller.scrollTop
+      }
       scrollToBottom()
+      fromBottom.current = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
     }
+    wasRunning.current = conversation.running
   }, [conversation.items, conversation.queued, conversation.running, visible])
 
   // Лента или окно поменяли размер (вырос ввод, раздвинули чаты): низ остаётся на месте.

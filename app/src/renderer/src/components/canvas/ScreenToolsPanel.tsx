@@ -4,7 +4,6 @@ import {
   SCREEN_DEVICES,
   SCREEN_GRID_PARTS,
   SCREEN_SIZE,
-  describeScreenGrid,
   devicesOf,
   effectiveScreenGrid,
   type CanvasScreen,
@@ -173,9 +172,7 @@ export function ScreenToolsPanel({ canvasId, screen, onClose }: ScreenToolsPanel
           )}
         </div>
         <p className="screen-tools__hint">
-          {describeScreenGrid(grid)}, each {formatPx(screen.width / grid.columns)} ×{' '}
-          {formatPx(screen.height / grid.rows)} px, with a highlighted centre cross. Only on the
-          canvas: the page, export and share link stay unchanged.
+          {formatPx(screen.width / grid.columns)} × {formatPx(screen.height / grid.rows)} px
         </p>
       </section>
       {error && (

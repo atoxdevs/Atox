@@ -18,6 +18,21 @@ export function moveItem<Item>(
 }
 
 /**
+ * Ближайшая к `toIndex` позиция среди элементов группы `item`, если элементы группы идут в
+ * списке подряд: например, закреплённые чаты не уходят ниже незакреплённых.
+ */
+export function clampToGroup<Item>(
+  items: readonly Item[],
+  item: Item,
+  toIndex: number,
+  sameGroup: (a: Item, b: Item) => boolean
+): number {
+  const first = items.findIndex((other) => sameGroup(other, item))
+  const last = items.findLastIndex((other) => sameGroup(other, item))
+  return first < 0 ? toIndex : Math.min(Math.max(toIndex, first), last)
+}
+
+/**
  * Переносит элемент на позицию `toIndex` среди элементов той же группы (например, проектов
  * одного пространства); элементы других групп остаются на своих местах.
  */

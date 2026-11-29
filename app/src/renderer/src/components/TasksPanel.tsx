@@ -33,8 +33,7 @@ export function TasksPanel({ chatId, tasks }: TasksPanelProps) {
       <div className="changes-panel__body">
         {tasks.length === 0 ? (
           <p className="changes-panel__message">
-            Nothing is running in the background. Long commands, helper agents and waiting for
-            CI show up here while they run.
+            Nothing is running in the background.
           </p>
         ) : (
           <ul className="task-list">

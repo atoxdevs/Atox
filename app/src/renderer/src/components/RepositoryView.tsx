@@ -26,6 +26,7 @@ import type {
 } from '../../../shared/repository'
 import type { Project } from '../../../shared/models'
 import { useRepository } from '../hooks/useRepository'
+import { githubAvatarUrl } from '../lib/github'
 import { ASSIGNEE_LABELS, matchesAssignee, type AssigneeFilter } from '../lib/assignee'
 import { showMenu } from '../lib/menu'
 import { FilterButton } from './FilterButton'
@@ -141,6 +142,16 @@ export function RepositoryView({
               {overview.name}
               <ArrowUpRight className="repository__chip-icon" />
             </a>
+          )}
+          {overview?.account && (
+            <span className="repository__chip" title="GitHub CLI account">
+              <img
+                className="repository__chip-avatar"
+                src={githubAvatarUrl(overview.account)}
+                alt=""
+              />
+              via {overview.account}
+            </span>
           )}
         </div>
         <div className="repository__actions">

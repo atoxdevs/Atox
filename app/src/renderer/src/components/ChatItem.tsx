@@ -10,11 +10,15 @@ import {
 } from 'react'
 import {
   Archive,
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
   Columns2,
   GitFork,
   LayoutDashboard,
   Pencil,
+  Pin,
+  PinOff,
   Trash2
 } from 'lucide-react'
 import { findAgent } from '../../../shared/agents'
@@ -43,6 +47,12 @@ interface ChatItemProps {
   visibleChatIds: readonly string[]
   /** В проекте этого чата есть чат в фокусе — рядом с ним можно открыть другой. */
   canOpenBesideActive: boolean
+  /** Закреплённый чат можно сдвинуть выше среди закреплённых. */
+  canMoveUp?: boolean
+  /** Закреплённый чат можно сдвинуть ниже среди закреплённых. */
+  canMoveDown?: boolean
+  /** Последний закреплённый чат: под ним черта, отделяющая остальные. */
+  pinEnd?: boolean
 }
 
 /**
@@ -55,7 +65,10 @@ export const ChatItem = memo(function ChatItem({
   workers,
   activeChatId,
   visibleChatIds,
-  canOpenBesideActive
+  canOpenBesideActive,
+  canMoveUp = false,
+  canMoveDown = false,
+  pinEnd = false
 }: ChatItemProps) {
   const [renaming, setRenaming] = useState(false)
   const [workersExpanded, setWorkersExpanded] = useState(true)
@@ -73,11 +86,13 @@ export const ChatItem = memo(function ChatItem({
   }
 
   return (
-    <li className="chat-group" data-has-workers={hasWorkers} {...itemProps}>
+    <li className="chat-group" data-has-workers={hasWorkers} data-pin-end={pinEnd} {...itemProps}>
       <ChatRow
         chat={chat}
         {...rowSelection(chat.id)}
         workerChatIds={workerChatIds}
+        canMoveUp={canMoveUp}
+        canMoveDown={canMoveDown}
         renaming={renaming}
         onRenamingChange={setRenaming}
         dragHandleProps={handleProps}
@@ -150,6 +165,9 @@ interface ChatRowProps extends RowSelection {
   onRenamingChange(renaming: boolean): void
   /** Обработчики перетаскивания: строку чата верхнего уровня можно тянуть. */
   dragHandleProps?: ReturnType<typeof useSortableItem>['handleProps']
+  /** Закреплённый чат можно сдвинуть выше или ниже среди закреплённых. */
+  canMoveUp?: boolean
+  canMoveDown?: boolean
 }
 
 function ChatRow({
@@ -161,10 +179,12 @@ function ChatRow({
   compact = false,
   renaming,
   onRenamingChange,
-  dragHandleProps
+  dragHandleProps,
+  canMoveUp = false,
+  canMoveDown = false
 }: ChatRowProps) {
   // Только действия: строка перерисовывается, лишь когда меняются её собственные данные.
-  const { selectChat, openChatBeside, renameChat, forkChat, archiveChat, removeChat } =
+  const { selectChat, openChatBeside, renameChat, forkChat, archiveChat, removeChat, pinChat, moveChatBy } =
     useProjectActions()
   // Пункт меню открывает холст чата или создаёт его.
   const hasCanvas = useChatCanvases(chat.id).length > 0
@@ -189,6 +209,19 @@ function ChatRow({
           icon: <LayoutDashboard />
         },
         { type: 'separator' },
+        ...(compact
+          ? []
+          : chat.pinned
+            ? [
+                { action: 'unpin' as const, label: 'Unpin', icon: <PinOff /> },
+                ...(canMoveUp
+                  ? [{ action: 'move-up' as const, label: 'Move Up', icon: <ArrowUp /> }]
+                  : []),
+                ...(canMoveDown
+                  ? [{ action: 'move-down' as const, label: 'Move Down', icon: <ArrowDown /> }]
+                  : [])
+              ]
+            : [{ action: 'pin' as const, label: 'Pin', icon: <Pin /> }]),
         { action: 'rename', label: 'Rename', icon: <Pencil /> },
         { action: 'fork', label: 'Fork chat', icon: <GitFork /> },
         { type: 'separator' },
@@ -201,6 +234,10 @@ function ChatRow({
       openChatBeside(chat.id)
     } else if (action === 'canvas') {
       openChatCanvas(chat.id)
+    } else if (action === 'pin' || action === 'unpin') {
+      void pinChat(chat.id, action === 'pin')
+    } else if (action === 'move-up' || action === 'move-down') {
+      void moveChatBy(chat.id, action === 'move-up' ? -1 : 1)
     } else if (action === 'rename') {
       onRenamingChange(true)
     } else if (action === 'fork') {
@@ -239,6 +276,7 @@ function ChatRow({
         </span>
       )}
       {title}
+      {!compact && chat.pinned && <Pin className="pin-mark" aria-label="Pinned" />}
       {!compact && <ChatActivityStatus chatId={chat.id} workerChatIds={workerChatIds} />}
     </span>
   )

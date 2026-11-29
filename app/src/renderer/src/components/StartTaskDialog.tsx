@@ -5,7 +5,6 @@ import { useProjectsContext } from '../hooks/ProjectsContext'
 import { useSettings } from '../hooks/SettingsContext'
 import { showMenu } from '../lib/menu'
 import { formatAccelerator } from '../../../shared/shortcuts'
-import { findAgent } from '../../../shared/agents'
 import { TaskAgentPicker } from './TaskAgentPicker'
 
 /** Запуск из поля сообщения — как отправка в чате с модификатором. */
@@ -21,10 +20,6 @@ interface StartTaskDialogProps {
   limit: number | null
   onStart(start: TaskStart): void
   onClose(): void
-}
-
-function agentName(task: { agent: string }): string {
-  return findAgent(task.agent)?.name ?? task.agent
 }
 
 /**
@@ -109,7 +104,7 @@ export function StartTaskDialog({
   const note =
     limit !== null && working >= limit
       ? `All ${limit} agents are busy, so the task waits in Queue for a free one.`
-      : 'The agent starts right away.'
+      : null
 
   return (
     <div className="modal" role="presentation" onMouseDown={onClose}>
@@ -157,13 +152,7 @@ export function StartTaskDialog({
                 checked={review}
                 onChange={(event) => setReview(event.target.checked)}
               />
-              <span className="start-task__check-text">
-                <span className="start-task__label">Review by a separate agent</span>
-                <span className="start-task__hint">
-                  A fresh agent with no shared context reviews the pull request and comments on it
-                  on GitHub. {agentName(agent)} fixes what blocks the merge.
-                </span>
-              </span>
+              <span className="start-task__label">Review by a separate agent</span>
             </label>
             {review && <TaskAgentPicker value={reviewer} onChange={setReviewer} />}
           </section>
@@ -183,12 +172,6 @@ export function StartTaskDialog({
                 <ChevronDown className="task-agent__chevron" />
               </button>
             </div>
-            {chosenProject && chosenProject.id !== defaultProjectId && (
-              <p className="start-task__hint">
-                The chat is listed under {chosenProject.name}. The agent still works in its own git
-                worktree of {repositoryName}, so the changes don’t touch that folder.
-              </p>
-            )}
           </section>
 
           <section className="start-task__section">

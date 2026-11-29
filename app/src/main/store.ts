@@ -5,12 +5,15 @@ import type { ChatConfiguration, ModelSelection } from '../shared/conversation'
 import {
   archivedChats,
   chatGroup,
+  insertTopLevelChat,
   insertWorkerChat,
   moveChatGroup,
+  moveProjectInSpace,
+  pinChatInList,
+  pinProjectInList,
   removeChatFromList,
   workerChats
 } from '../shared/chats'
-import { moveItemWithinGroup } from '../shared/list'
 import type { Chat, Project, Space, SpacesState } from '../shared/models'
 import type { ProjectColor } from '../shared/projectColors'
 import type { ProjectIcon } from '../shared/projectIcons'
@@ -153,6 +156,11 @@ export class ProjectStore {
     }
     project.spaceId = spaceId
     this.projects = [...this.projects.filter((other) => other !== project), project]
+    // Закреплённый проект встаёт в конец закреплённых нового пространства.
+    if (project.pinned) {
+      delete project.pinned
+      this.projects = pinProjectInList(this.projects, projectId, true) ?? this.projects
+    }
     this.persist()
   }
 
@@ -272,15 +280,18 @@ export class ProjectStore {
     }
   }
 
-  /** Переносит проект на позицию `toIndex` в списке его пространства. */
+  /** Переносит проект на позицию `toIndex` в списке его пространства, среди закреплённых или остальных. */
   moveProject(projectId: string, toIndex: number): void {
-    const fromIndex = this.projects.findIndex(({ id }) => id === projectId)
-    const projects = moveItemWithinGroup(
-      this.projects,
-      fromIndex,
-      toIndex,
-      (a, b) => a.spaceId === b.spaceId
-    )
+    const projects = moveProjectInSpace(this.projects, projectId, toIndex)
+    if (projects) {
+      this.projects = projects
+      this.persist()
+    }
+  }
+
+  /** Закрепляет проект наверху пространства или открепляет его. */
+  setProjectPinned(projectId: string, pinned: boolean): void {
+    const projects = pinProjectInList(this.projects, projectId, pinned)
     if (projects) {
       this.projects = projects
       this.persist()
@@ -291,8 +302,8 @@ export class ProjectStore {
   createChat(projectId: string, agent: AgentId, selection: Partial<ModelSelection> = {}): Chat {
     const project = this.getProject(projectId)
     const chat: Chat = { ...newChat(project, agent), ...selection }
-    // Новые чаты сверху, как в Codex и Cursor.
-    project.chats.unshift(chat)
+    // Новые чаты сверху, как в Codex и Cursor, — но под закреплёнными.
+    project.chats = insertTopLevelChat(project.chats, chat)
     this.persist()
     return chat
   }
@@ -316,7 +327,7 @@ export class ProjectStore {
       worktree: task.worktree,
       githubAccount: task.githubAccount
     }
-    project.chats.unshift(chat)
+    project.chats = insertTopLevelChat(project.chats, chat)
     this.persist()
     return chat
   }
@@ -424,7 +435,11 @@ export class ProjectStore {
       return []
     }
     const archivedAt = Date.now()
-    const group = chatGroup(project.chats, chatId).map((chat) => ({ ...chat, archivedAt }))
+    // Чат в архиве не закреплён и, вернувшись, закреплённым не станет.
+    const group = chatGroup(project.chats, chatId).map(({ pinned: _pinned, ...chat }) => ({
+      ...chat,
+      archivedAt
+    }))
     const ids = new Set(group.map(({ id }) => id))
     project.chats = project.chats.filter(({ id }) => !ids.has(id))
     project.archivedChats = [...group, ...archivedChats(project)]
@@ -436,7 +451,7 @@ export class ProjectStore {
   }
 
   /**
-   * Возвращает чат из архива вместе с помощниками, убранными с ним: наверх списка, как новый.
+   * Возвращает чат из архива вместе с помощниками, убранными с ним: наверх, под закреплённые.
    * Помощник, чей агент не в архиве, встаёт в его группу, а без агента становится обычным чатом.
    */
   restoreChat(chatId: string): void {
@@ -458,7 +473,7 @@ export class ProjectStore {
         ...(fork && { fork })
       })
     } else {
-      project.chats = [restored, ...workers.map(unarchived), ...project.chats]
+      project.chats = insertTopLevelChat(project.chats, restored, workers.map(unarchived))
     }
     this.persist()
   }
@@ -483,6 +498,16 @@ export class ProjectStore {
     }
     const chats = moveChatGroup(project.chats, chatId, toIndex)
     if (chats) {
+      project.chats = chats
+      this.persist()
+    }
+  }
+
+  /** Закрепляет чат верхнего уровня наверху проекта или открепляет его. */
+  setChatPinned(chatId: string, pinned: boolean): void {
+    const project = this.findChat(chatId)?.project
+    const chats = project && pinChatInList(project.chats, chatId, pinned)
+    if (project && chats) {
       project.chats = chats
       this.persist()
     }

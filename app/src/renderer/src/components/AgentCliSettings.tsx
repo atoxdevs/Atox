@@ -12,10 +12,6 @@ const { atox } = window
 export function AgentCliSettings() {
   return (
     <div className="settings__group">
-      <p className="settings__description cli-settings__intro">
-        Atox runs the Claude Code and Codex programs installed on your computer, the same ones you
-        use in the terminal. Keep them up to date to get the newest models and usage limits.
-      </p>
       {AGENTS.map((agent) => (
         <section key={agent.id} className="settings__subgroup" aria-label={agent.cliName}>
           <h3 className="integrations__agent">

@@ -113,6 +113,7 @@ const api: AtoxApi = {
     setSplitPosition: (projectId, position) =>
       ipcRenderer.invoke(IpcChannel.ProjectsSetSplitPosition, projectId, position),
     move: (projectId, toIndex) => ipcRenderer.invoke(IpcChannel.ProjectsMove, projectId, toIndex),
+    pin: (projectId, pinned) => ipcRenderer.invoke(IpcChannel.ProjectsPin, projectId, pinned),
     reveal: (projectId) => ipcRenderer.invoke(IpcChannel.ProjectsReveal, projectId)
   },
   spaces: {
@@ -155,6 +156,7 @@ const api: AtoxApi = {
     removeArchived: (chatId) => ipcRenderer.invoke(IpcChannel.ChatsRemoveArchived, chatId),
     rename: (chatId, title) => ipcRenderer.invoke(IpcChannel.ChatsRename, chatId, title),
     move: (chatId, toIndex) => ipcRenderer.invoke(IpcChannel.ChatsMove, chatId, toIndex),
+    pin: (chatId, pinned) => ipcRenderer.invoke(IpcChannel.ChatsPin, chatId, pinned),
     configure: (chatId, configuration) =>
       ipcRenderer.invoke(IpcChannel.ChatsConfigure, chatId, configuration),
     onChanged: (listener) => subscribe(IpcChannel.ProjectsChanged, listener)
@@ -304,7 +306,13 @@ const api: AtoxApi = {
   },
   github: {
     accounts: () => ipcRenderer.invoke(IpcChannel.GitHubAccounts),
-    activate: (login) => ipcRenderer.invoke(IpcChannel.GitHubActivate, login)
+    activate: (login) => ipcRenderer.invoke(IpcChannel.GitHubActivate, login),
+    signOut: (login) => ipcRenderer.invoke(IpcChannel.GitHubSignOut, login),
+    signIn: () => ipcRenderer.invoke(IpcChannel.GitHubSignIn),
+    waitSignIn: () => ipcRenderer.invoke(IpcChannel.GitHubWaitSignIn),
+    cancelSignIn: () => ipcRenderer.invoke(IpcChannel.GitHubCancelSignIn),
+    commitIdentity: () => ipcRenderer.invoke(IpcChannel.GitHubCommitIdentity),
+    useActiveIdentity: () => ipcRenderer.invoke(IpcChannel.GitHubUseActiveIdentity)
   },
   board: {
     get: () => ipcRenderer.invoke(IpcChannel.BoardGet),

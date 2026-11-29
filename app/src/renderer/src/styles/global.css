@@ -932,6 +932,38 @@ ul {
   flex: 1;
 }
 
+/* Закреплённый чат или проект: тихая булавка у названия. */
+.pin-mark {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  opacity: 0.7;
+}
+
+/*
+ * Под последним закреплённым — тонкая черта, отделяющая остальные. Она снаружи элемента:
+ * у чата с помощниками внутри — карточка со своим фоном.
+ */
+.chat-group[data-pin-end='true'],
+.chat-group[data-has-workers='true'][data-pin-end='true'],
+.project-item[data-pin-end='true'] {
+  position: relative;
+  margin-bottom: calc(var(--row-spacing) * 2 + 1px);
+}
+
+.chat-group[data-pin-end='true']::after,
+.project-item[data-pin-end='true']::after {
+  content: '';
+  position: absolute;
+  right: var(--row-padding);
+  bottom: calc(-1 * var(--row-spacing) - 1px);
+  left: var(--row-padding);
+  height: 1px;
+  background: var(--color-border);
+  pointer-events: none;
+}
+
 .row--chat {
   height: auto;
   min-height: var(--row-height);
@@ -2380,6 +2412,13 @@ ul {
   width: var(--repository-small-icon-size);
   height: var(--repository-small-icon-size);
   flex-shrink: 0;
+}
+
+.repository__chip-avatar {
+  width: var(--repository-small-icon-size);
+  height: var(--repository-small-icon-size);
+  flex-shrink: 0;
+  border-radius: 50%;
 }
 
 .repository__actions {
@@ -4141,10 +4180,6 @@ ul {
 }
 
 /* Раздел настроек «Agent CLIs». */
-.cli-settings__intro {
-  margin: 0 0 20px;
-}
-
 .cli-settings__output {
   max-height: 240px;
   padding: 8px 10px;
@@ -5265,8 +5300,10 @@ button.usage-indicator[data-warning='true']:hover {
   overflow-x: auto;
 }
 
+/* Колонки одной ширины: её не раздувает ни подсказка, ни карточка внутри. */
 .board-column {
-  flex: 1 0 var(--board-column-min-width);
+  flex: 1 1 0;
+  min-width: var(--board-column-min-width);
   max-width: var(--board-column-max-width);
   display: flex;
   flex-direction: column;
@@ -5609,13 +5646,6 @@ button.usage-indicator[data-warning='true']:hover {
   font-weight: 600;
 }
 
-.board__empty-text {
-  margin: 8px 0 0;
-  font-size: 13.5px;
-  line-height: 1.5;
-  color: var(--color-text-muted);
-}
-
 .board__empty-button {
   height: var(--board-control-height);
   margin-top: 20px;
@@ -5660,12 +5690,6 @@ button.usage-indicator[data-warning='true']:hover {
   margin: 0;
   font-size: 17px;
   font-weight: 600;
-}
-
-.modal__subtitle {
-  margin: 4px 0 0;
-  font-size: 13px;
-  color: var(--color-text-muted);
 }
 
 .modal__footer {
@@ -5906,6 +5930,20 @@ button.usage-indicator[data-warning='true']:hover {
   background: var(--color-active);
 }
 
+a.settings__button {
+  display: inline-flex;
+  align-items: center;
+  color: inherit;
+  text-decoration: none;
+}
+
+.github-sign-in__code {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
 .github-account__badge {
   padding: 0 8px;
   border-radius: 10px;
@@ -6084,12 +6122,6 @@ button.usage-indicator[data-warning='true']:hover {
   white-space: nowrap;
 }
 
-.start-task__hint {
-  margin: 0;
-  font-size: var(--font-size-small);
-  color: var(--color-text-secondary);
-}
-
 .start-task__author {
   margin: 6px 0 0;
   font-size: var(--font-size-small);
@@ -6117,19 +6149,9 @@ button.usage-indicator[data-warning='true']:hover {
 
 .start-task__check {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
   cursor: pointer;
-}
-
-.start-task__check .checkbox {
-  margin-top: 2px;
-}
-
-.start-task__check-text {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
 }
 
 .start-task__optional {
@@ -8195,18 +8217,14 @@ button.usage-indicator[data-warning='true']:hover {
   color: var(--color-text-muted);
 }
 
+/* Спиннер и рядом с ним кнопка «стоп»: она видна всегда. */
 .task-list__action {
-  display: grid;
+  display: flex;
   flex-shrink: 0;
-  place-items: center;
-  width: 22px;
+  align-items: center;
+  gap: 4px;
   height: 22px;
   margin: -3px -2px 0 0;
-}
-
-/* Спиннер и кнопка «стоп» делят одно место: на строке под мышкой или с фокусом — кнопка. */
-.task-list__action > * {
-  grid-area: 1 / 1;
 }
 
 .task-list__stop {
@@ -8216,7 +8234,6 @@ button.usage-indicator[data-warning='true']:hover {
   height: 22px;
   border-radius: 6px;
   color: var(--color-text-muted);
-  opacity: 0;
 }
 
 .task-list__stop:hover {
@@ -8228,16 +8245,6 @@ button.usage-indicator[data-warning='true']:hover {
   width: 11px;
   height: 11px;
   fill: currentColor;
-}
-
-.task-list__item:hover .task-list__stop,
-.task-list__stop:focus-visible {
-  opacity: 1;
-}
-
-.task-list__item:hover .task-list__spinner:has(+ .task-list__stop),
-.task-list__spinner:has(+ .task-list__stop:focus-visible) {
-  visibility: hidden;
 }
 
 .task-list__error {

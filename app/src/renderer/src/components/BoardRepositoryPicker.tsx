@@ -77,14 +77,9 @@ export function BoardRepositoryPicker({ selected, onSave, onClose }: BoardReposi
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="modal__header">
-          <div>
-            <h2 id="repo-picker-title" className="modal__title">
-              Repositories
-            </h2>
-            <p className="modal__subtitle">
-              Open issues of the chosen repositories become tasks on the board.
-            </p>
-          </div>
+          <h2 id="repo-picker-title" className="modal__title">
+            Repositories
+          </h2>
           <button type="button" className="icon-button" aria-label="Close" onClick={onClose}>
             <X className="icon" />
           </button>
