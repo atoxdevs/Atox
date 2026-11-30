@@ -655,6 +655,8 @@ class ClaudeSession implements AgentSession {
   private sessionId: string | null = null
   /** `uuid` сообщений, которые отправил Atox. */
   private readonly sentMessages = new Set<string>()
+  /** Сообщение с телефона, текст которого уже показан: ответ на него придерживать незачем. */
+  private shownRemoteMessage: string | null = null
   /**
    * Claude Code взялся за сообщение не от Atox, а его текст ещё не пришёл: ответ на него
    * придерживается, чтобы в ленте встать под сообщением, а не над ним.
@@ -885,7 +887,12 @@ class ClaudeSession implements AgentSession {
     const raw: unknown = message
     if (isCommandLifecycle(raw)) {
       const { command_uuid: uuid, state } = raw
-      if (state === 'started' && !this.sentMessages.has(uuid) && !this.remoteTurn) {
+      if (
+        state === 'started' &&
+        !this.sentMessages.has(uuid) &&
+        this.shownRemoteMessage !== uuid &&
+        !this.remoteTurn
+      ) {
         this.remoteTurn = {
           uuid,
           held: [],
@@ -902,6 +909,7 @@ class ClaudeSession implements AgentSession {
     if (message.type === 'user' && 'isReplay' in message && message.isReplay) {
       if (!this.sentMessages.has(message.uuid)) {
         const text = remoteMessageText(message.message.content)
+        this.shownRemoteMessage = message.uuid
         if (text) {
           this.events.remoteMessage(text)
         }
