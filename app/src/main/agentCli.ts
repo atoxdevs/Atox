@@ -124,6 +124,13 @@ export class AgentCliService {
 
   /** Ставит программу агента; ход установки приходит через `onChange`. */
   async install(agent: AgentId): Promise<void> {
+    // Программа могла найтись с тех пор, как её не было: например, оболочка наконец ответила.
+    // Вторую копию ставить нельзя — Atox показывает найденную.
+    await this.detector.redetect()
+    if (await this.detector.executable(agent)) {
+      this.emit()
+      return
+    }
     const command = installCommand(agent, IS_WINDOWS, await this.npm())
     if (!command) {
       throw new Error(`${cliName(agent)} can’t be installed from here: npm was not found.`)
@@ -168,6 +175,7 @@ export class AgentCliService {
       return {
         agent,
         installed: false,
+        checking: !this.shell.knowsPath(),
         executable: null,
         version: null,
         target: null,
@@ -186,6 +194,7 @@ export class AgentCliService {
     return {
       agent,
       installed: true,
+      checking: false,
       executable,
       version,
       target,
@@ -362,6 +371,12 @@ export class AgentCliService {
       return `The update finished, but Atox still runs ${name} ${status.version} (${status.executable}).`
     }
     return null
+  }
+
+  /** Программы агентов могли найтись или пропасть: окно получает новое состояние. */
+  refresh(): void {
+    this.versions.clear()
+    this.emit()
   }
 
   /** Вывод приходит часто: окно получает его не чаще раза в интервал. */

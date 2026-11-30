@@ -8,6 +8,7 @@ import { WorkingTreeReader } from './changes'
 import { ProjectFiles } from './projectFiles'
 import { claudeDriver } from './conversations/claude'
 import { limitsKey } from '../shared/accounts'
+import { AGENTS } from '../shared/agents'
 import { createCodexDriver } from './conversations/codex'
 import { ConversationManager } from './conversations/manager'
 import { TranscriptStore } from './conversations/transcripts'
@@ -72,6 +73,9 @@ const TOKEN_SPEND_FILE_NAME = 'token-spend.json'
 const PLAN_LIMITS_FILE_NAME = 'plan-limits.json'
 const PLAN_LIMITS_LOG_NAME = 'plan-limits.log'
 const ACCOUNTS_FILE_NAME = 'accounts.json'
+/** PATH последнего удачного чтения оболочки входа и журнал неудачных чтений. */
+const SHELL_PATH_FILE_NAME = 'shell-path.json'
+const SHELL_LOG_FILE_NAME = 'shell-environment.log'
 /** Через сколько после запуска узнавать аккаунты агентов: сначала должно открыться окно. */
 const ACCOUNTS_STARTUP_DELAY_MS = 3_000
 /** Каталог дополнительных аккаунтов агентов: у каждого своя папка. */
@@ -132,7 +136,11 @@ async function bootstrap(): Promise<void> {
   // Только в разработке: каталоги с подставными программами агентов встают в начало PATH, чтобы
   // проверять обновление агентов, не трогая настоящие.
   const shell = new ShellEnvironment(
-    app.isPackaged ? null : (process.env[DEV_AGENT_PATH_VARIABLE] ?? null)
+    app.isPackaged ? null : (process.env[DEV_AGENT_PATH_VARIABLE] ?? null),
+    {
+      savedPath: join(userData, SHELL_PATH_FILE_NAME),
+      log: join(userData, SHELL_LOG_FILE_NAME)
+    }
   )
   const agents = new AgentDetector(shell)
   // Агенты получают окружение оболочки входа пользователя, а команду `atox` находят по PATH.
@@ -312,6 +320,15 @@ async function bootstrap(): Promise<void> {
     onChanged: (agent) => conversations.accountSignedIn(agent)
   })
   app.on('will-quit', () => agentCli.close())
+  // Оболочка ответила после неудачи: агенты, которых не было в урезанном PATH, находятся.
+  shell.onRecovered(() => {
+    void agents.refresh().then(() => {
+      agentCli.refresh()
+      for (const { id } of AGENTS) {
+        broadcastAgentListsStale(id)
+      }
+    })
+  })
   registerIpcHandlers({
     store,
     settings,
