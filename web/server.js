@@ -44,6 +44,8 @@ const GITHUB_TIMEOUT_MS = 5000
 const DOWNLOADS_URL = process.env.DOWNLOADS_URL || 'https://admin.atox.dev/v1/download'
 const DOWNLOADS_TOKEN = process.env.DOWNLOADS_TOKEN
 const DOWNLOADS_TIMEOUT_MS = 3000
+/** Поисковые роботы и программы предпросмотра ссылок: их заходы не считаются скачиваниями. */
+const ROBOT = /bot|crawl|spider|preview|slurp|curl|wget|python|monitor/i
 
 /**
  * Сборки Atox: адрес `/download/<сборка>` → файл релиза. В манифесте платформы под каждую
@@ -325,6 +327,9 @@ async function handleDownload(request, response, build) {
 /** Сообщает админке о скачивании, не задерживая ответ человеку. */
 function reportDownload(request, build, version) {
   if (!DOWNLOADS_TOKEN) return
+  // Проверки ссылок (HEAD) и роботы файл не скачивают: человек — это GET из браузера.
+  const agent = request.headers['user-agent']
+  if (request.method !== 'GET' || !agent || ROBOT.test(agent)) return
   const forwarded = request.headers['x-forwarded-for']
   const address =
     (typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : '') ||
