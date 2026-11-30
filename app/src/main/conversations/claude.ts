@@ -36,6 +36,7 @@ import { AsyncQueue } from './asyncQueue'
 import { isAuthError } from './authErrors'
 import { toCatalog } from './claudeCatalog'
 import { readClaudeMcpServers, readClaudePlugins, readClaudeSkills } from './claudeIntegrations'
+import { namesAnotherAccount, remoteMessageText } from './claudeRemoteControl'
 import { displayPath, errorMessage } from './display'
 import { elicitationContent, elicitationFields } from './elicitation'
 import { withTimeout } from './timeout'
@@ -128,6 +129,39 @@ interface AccountControls {
   enableRemoteControl?(enabled: boolean, name?: string): Promise<{ session_url?: string } | undefined>
   claudeAuthenticate?(loginWithClaudeAi: boolean): Promise<{ automaticUrl?: string; manualUrl?: string }>
   claudeOAuthWaitForCompletion?(): Promise<unknown>
+}
+
+/**
+ * Сколько придерживать ответ на сообщение с телефона, пока не придёт само сообщение: Claude Code
+ * присылает его текст повтором, иногда уже после ответа. Не пришло — ответ показывается без него.
+ */
+const REMOTE_MESSAGE_WAIT_MS = 3_000
+
+/** Сообщения Atox, о которых Claude Code ещё может прислать повтор, — не больше стольких. */
+const MAX_SENT_MESSAGES = 200
+
+/** Ход по сообщению из очереди Claude Code: `started` — взялся, дальше — чем кончился. */
+interface CommandLifecycle {
+  type: 'command_lifecycle'
+  command_uuid: string
+  state: string
+}
+
+/** Состояние связи Remote Control: `failed` — оборвалась и сама не восстановится. */
+interface BridgeState {
+  type: 'system'
+  subtype: 'bridge_state'
+  state: string
+  detail?: string
+}
+
+function isCommandLifecycle(message: unknown): message is CommandLifecycle {
+  return (message as { type?: unknown }).type === 'command_lifecycle'
+}
+
+function isBridgeState(message: unknown): message is BridgeState {
+  const { type, subtype } = message as { type?: unknown; subtype?: unknown }
+  return type === 'system' && subtype === 'bridge_state'
 }
 
 /** Сколько ждать, пока человек пройдёт вход в браузере; потом процесс входа закрывается. */
@@ -568,7 +602,10 @@ class ClaudeSession implements AgentSession {
         // В панели у каждой фоновой задачи есть своя кнопка «стоп» (`stopTask`), поэтому «Стоп»
         // чата обрывает только ход и задачи не трогает. Без кнопки флаг включать нельзя:
         // зависшую задачу было бы нечем остановить.
-        perTaskStopAffordance: true
+        perTaskStopAffordance: true,
+        // Сообщения, пришедшие не от Atox (с телефона через Remote Control), Claude Code
+        // возвращает повтором: так они видны в ленте. Свои повторы Atox узнаёт по `uuid`.
+        extraArgs: { 'replay-user-messages': null }
       }
     })
     void this.consume()
@@ -583,29 +620,50 @@ class ClaudeSession implements AgentSession {
     this.interrupted = false
     Object.assign(this.turnTokens, { finished: 0, message: 0, estimate: 0, reported: 0 })
     if (images.length === 0) {
-      this.input.push({
-        type: 'user',
-        message: { role: 'user', content: text },
-        parent_tool_use_id: null
-      })
+      this.pushMessage(text)
       return
     }
     void userContent(text, images)
-      .then((content) =>
-        this.input.push({
-          type: 'user',
-          message: { role: 'user', content },
-          parent_tool_use_id: null
-        })
-      )
+      .then((content) => this.pushMessage(content))
       .catch((error) => {
         this.reportError(`Could not attach the image. ${errorMessage(error)}`)
         this.events.turnFinished()
       })
   }
 
+  /** Сообщение от Atox: его повтор потом узнаётся по `uuid` и в ленту второй раз не идёт. */
+  private pushMessage(content: SDKUserMessage['message']['content']): void {
+    const uuid = randomUUID()
+    this.sentMessages.add(uuid)
+    if (this.sentMessages.size > MAX_SENT_MESSAGES) {
+      const [oldest] = this.sentMessages
+      if (oldest) {
+        this.sentMessages.delete(oldest)
+      }
+    }
+    this.input.push({
+      type: 'user',
+      message: { role: 'user', content },
+      parent_tool_use_id: null,
+      uuid
+    })
+  }
+
   /** Ссылка на этот разговор в приложении Claude, пока включён Remote Control. */
   private remoteUrl: string | null = null
+  /** Идентификатор разговора Claude Code: по нему находится его запись. */
+  private sessionId: string | null = null
+  /** `uuid` сообщений, которые отправил Atox. */
+  private readonly sentMessages = new Set<string>()
+  /**
+   * Claude Code взялся за сообщение не от Atox, а его текст ещё не пришёл: ответ на него
+   * придерживается, чтобы в ленте встать под сообщением, а не над ним.
+   */
+  private remoteTurn: {
+    uuid: string
+    held: SDKMessage[]
+    timer: ReturnType<typeof setTimeout>
+  } | null = null
 
   private showCommandOutput(text: string, id: string = randomUUID()): void {
     this.events.item({ kind: 'assistant', id, text, commandOutput: true })
@@ -625,7 +683,7 @@ class ClaudeSession implements AgentSession {
     }
   }
 
-  private async toggleRemoteControl(off: boolean): Promise<void> {
+  private async toggleRemoteControl(off: boolean, restored = false): Promise<void> {
     const controls = this.session as unknown as AccountControls
     if (!controls.enableRemoteControl) {
       throw new Error('This version of Claude Code has no Remote Control.')
@@ -633,6 +691,7 @@ class ClaudeSession implements AgentSession {
     if (off) {
       await controls.enableRemoteControl(false)
       this.remoteUrl = null
+      this.events.remoteControlChanged(false)
       this.showCommandOutput('Remote Control is off.')
       return
     }
@@ -642,11 +701,30 @@ class ClaudeSession implements AgentSession {
         throw new Error('Remote Control did not start. It needs a Claude subscription.')
       }
       this.remoteUrl = response.session_url
+      this.events.remoteControlChanged(true)
     }
+    const foreign = this.sessionId
+      ? await namesAnotherAccount(this.options.env, this.sessionId).catch(() => null)
+      : null
     this.showCommandOutput(
-      `Remote Control is on. Open this chat in the Claude app on your phone or at ` +
-        `[${this.remoteUrl}](${this.remoteUrl}). Run \`/remote-control off\` to turn it off.`
+      `Remote Control is ${restored ? 'back on' : 'on'}. Open this chat in the Claude app on your ` +
+        `phone or at [${this.remoteUrl}](${this.remoteUrl}).` +
+        (foreign
+          ? ' Earlier messages stay on this computer: this chat was also used with another ' +
+            'Claude account, and Claude Code does not share them. New messages sync both ways.'
+          : '') +
+        ` Run \`/remote-control off\` to turn it off.`
     )
+  }
+
+  /** Сессию перезапустили, а в чате был включён Remote Control: он включается снова. */
+  async restoreRemoteControl(): Promise<void> {
+    try {
+      await this.toggleRemoteControl(false, true)
+    } catch (error) {
+      this.events.remoteControlChanged(false)
+      this.reportError(`Remote Control did not turn back on. ${errorMessage(error)}`)
+    }
   }
 
   /**
@@ -788,13 +866,79 @@ class ClaudeSession implements AgentSession {
   private async consume(): Promise<void> {
     try {
       for await (const message of this.session) {
-        this.handle(message)
+        this.receive(message)
       }
     } catch (error) {
       this.reportError(errorMessage(error))
     } finally {
       this.requests.cancelAll()
       this.events.closed()
+    }
+  }
+
+  /**
+   * Сообщения Claude Code до разбора: повторы сообщений, ход по сообщению с телефона и
+   * состояние связи Remote Control. Остальное — в `handle`.
+   */
+  private receive(message: SDKMessage): void {
+    // Этих сообщений нет в типах SDK: их присылает Claude Code новее, чем SDK.
+    const raw: unknown = message
+    if (isCommandLifecycle(raw)) {
+      const { command_uuid: uuid, state } = raw
+      if (state === 'started' && !this.sentMessages.has(uuid) && !this.remoteTurn) {
+        this.remoteTurn = {
+          uuid,
+          held: [],
+          timer: setTimeout(() => this.releaseRemoteTurn(), REMOTE_MESSAGE_WAIT_MS)
+        }
+      } else if (state !== 'queued' && state !== 'started') {
+        this.sentMessages.delete(uuid)
+        if (this.remoteTurn?.uuid === uuid) {
+          this.releaseRemoteTurn()
+        }
+      }
+      return
+    }
+    if (message.type === 'user' && 'isReplay' in message && message.isReplay) {
+      if (!this.sentMessages.has(message.uuid)) {
+        const text = remoteMessageText(message.message.content)
+        if (text) {
+          this.events.remoteMessage(text)
+        }
+      }
+      if (this.remoteTurn?.uuid === message.uuid) {
+        this.releaseRemoteTurn()
+      }
+      return
+    }
+    if (isBridgeState(raw)) {
+      if (raw.state === 'failed' && this.remoteUrl) {
+        this.remoteUrl = null
+        this.events.remoteControlChanged(false)
+        this.showCommandOutput(
+          `Remote Control stopped${raw.detail ? `: ${raw.detail}` : ''}. ` +
+            'Run `/remote-control` to turn it on again.'
+        )
+      }
+      return
+    }
+    if (this.remoteTurn) {
+      this.remoteTurn.held.push(message)
+      return
+    }
+    this.handle(message)
+  }
+
+  /** Текст сообщения с телефона пришёл или ждать его больше нечего: придержанное идёт дальше. */
+  private releaseRemoteTurn(): void {
+    const turn = this.remoteTurn
+    if (!turn) {
+      return
+    }
+    clearTimeout(turn.timer)
+    this.remoteTurn = null
+    for (const message of turn.held) {
+      this.receive(message)
     }
   }
 
@@ -806,6 +950,7 @@ class ClaudeSession implements AgentSession {
     switch (message.type) {
       case 'system':
         if (message.subtype === 'init') {
+          this.sessionId = message.session_id
           this.events.sessionStarted(message.session_id)
           void this.reportUsage()
         } else if (message.subtype === 'local_command_output') {
