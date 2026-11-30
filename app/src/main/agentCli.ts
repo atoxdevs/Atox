@@ -128,6 +128,8 @@ export class AgentCliService {
     // Вторую копию ставить нельзя — Atox показывает найденную.
     await this.detector.redetect()
     if (await this.detector.executable(agent)) {
+      // Как после установки: модели и команды агента теперь можно узнать.
+      this.events.onChanged(agent)
       this.emit()
       return
     }
