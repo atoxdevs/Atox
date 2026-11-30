@@ -3,6 +3,7 @@ import type { AccountIdentity } from '../../shared/accounts'
 import {
   limitOutput,
   type AgentCatalog,
+  type AgentCommand,
   type ApprovalField,
   type ContextReport,
   type PlanLimit,
@@ -179,8 +180,8 @@ export function createCodexDriver(client: ClientInfo): AgentDriver {
       })
     },
 
-    // Codex выполняет команды «/…» только в своём терминальном интерфейсе, а не в app-server.
-    commands: () => Promise.resolve([]),
+    // Команды терминала Codex в app-server — отдельные запросы: Atox выполняет их сам.
+    commands: () => Promise.resolve([...CODEX_COMMANDS]),
 
     plugins(launch) {
       return withAppServer(launch, client, (rpc) => readCodexPlugins(rpc, launch.cwd))
@@ -241,6 +242,31 @@ export function createCodexDriver(client: ClientInfo): AgentDriver {
 }
 
 const UNSUPPORTED_COMMAND = 'Codex does not report this.'
+
+/** Команды Codex, которые Atox выполняет запросами app-server, а не сообщением модели. */
+const CODEX_COMMANDS: readonly AgentCommand[] = [
+  { name: 'compact', description: 'Summarize the conversation to free up context' },
+  {
+    name: 'review',
+    description: 'Review uncommitted changes, or follow your review instructions',
+    argumentHint: '[instructions]'
+  }
+]
+
+type CodexCommand = { name: 'compact' } | { name: 'review'; instructions: string }
+
+/** Сообщение, которое целиком является командой Codex из `CODEX_COMMANDS`. */
+function parseCodexCommand(text: string): CodexCommand | null {
+  const match = /^\/(compact|review)(?:\s+([\s\S]*))?$/.exec(text.trim())
+  if (!match) {
+    return null
+  }
+  const argument = match[2]?.trim() ?? ''
+  if (match[1] === 'compact') {
+    return argument ? null : { name: 'compact' }
+  }
+  return { name: 'review', instructions: argument }
+}
 
 function startAppServer(
   { executable, cwd, env }: AgentLaunch,
@@ -547,6 +573,11 @@ class CodexSession implements AgentSession {
 
   send(text: string, images: readonly string[]): void {
     this.interruptRequested = false
+    const command = images.length === 0 ? parseCodexCommand(text) : null
+    if (command) {
+      this.runCommand(command)
+      return
+    }
     this.thread
       .then((threadId) =>
         this.rpc.request<{ turn: Turn }>('turn/start', {
@@ -568,6 +599,50 @@ class CodexSession implements AgentSession {
       })
       .catch((error) => {
         // Если упал сам процесс, об этом уже сообщил его выход.
+        if (this.rpc.alive) {
+          this.reportError(errorMessage(error))
+          this.events.turnFinished()
+        }
+      })
+  }
+
+  /** Сжатие попросили командой `/compact`: остальные Codex начинает сам, когда кончился контекст. */
+  private compactRequested = false
+
+  /** Codex сжимает разговор: в ленте — та же запись о сжатии, что у Claude. */
+  private showCompaction(id: string, done: boolean): void {
+    this.events.item({
+      kind: 'compaction',
+      id,
+      status: done ? 'done' : 'running',
+      trigger: this.compactRequested ? 'manual' : 'auto'
+    })
+    if (done) {
+      this.compactRequested = false
+    }
+  }
+
+  /**
+   * Сжатие и ревью Codex проводит как обычный ход: он начинается и кончается уведомлениями
+   * `turn/started` и `turn/completed`, как ход по сообщению.
+   */
+  private runCommand(command: CodexCommand): void {
+    this.thread
+      .then(async (threadId) => {
+        if (command.name === 'compact') {
+          this.compactRequested = true
+          await this.rpc.request('thread/compact/start', { threadId })
+          return
+        }
+        const { turn } = await this.rpc.request<{ turn: Turn }>('review/start', {
+          threadId,
+          target: command.instructions
+            ? { type: 'custom', instructions: command.instructions }
+            : { type: 'uncommittedChanges' }
+        })
+        this.startTurn(turn.id)
+      })
+      .catch((error) => {
         if (this.rpc.alive) {
           this.reportError(errorMessage(error))
           this.events.turnFinished()
@@ -832,6 +907,10 @@ class CodexSession implements AgentSession {
       case 'item/started':
       case 'item/completed': {
         const source = (params as { item: AnyCodexItem }).item
+        if (source.type === 'contextCompaction') {
+          this.showCompaction(source.id, method === 'item/completed')
+          break
+        }
         const item = toTimelineItem(source, this.options.cwd)
         if (item) {
           this.events.item(item)
