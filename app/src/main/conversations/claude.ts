@@ -568,7 +568,10 @@ class ClaudeSession implements AgentSession {
         // В панели у каждой фоновой задачи есть своя кнопка «стоп» (`stopTask`), поэтому «Стоп»
         // чата обрывает только ход и задачи не трогает. Без кнопки флаг включать нельзя:
         // зависшую задачу было бы нечем остановить.
-        perTaskStopAffordance: true
+        perTaskStopAffordance: true,
+        // Claude in Chrome: через SDK Claude Code поднимает его только с этим флагом. Нет
+        // расширения или вход не через claude.ai — инструменты браузера просто не появятся.
+        extraArgs: { chrome: null }
       }
     })
     void this.consume()
