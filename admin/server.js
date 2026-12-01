@@ -4,21 +4,11 @@ import pg from 'pg'
 
 const PORT = Number(process.env.PORT) || 3000
 const DATABASE_URL = process.env.DATABASE_URL
-/** Репозиторий, из релизов которого скачивается Atox. */
-const GITHUB_REPO = process.env.GITHUB_REPO || 'malikfattaev/Atox'
-/** Токен GitHub не обязателен: с ним у API выше лимит запросов. */
-const GITHUB_TOKEN = process.env.GITHUB_TOKEN
-
-/** Сколько держать подсчёт скачиваний, прежде чем спросить GitHub снова. */
-const DOWNLOADS_CACHE_MS = 10 * 60 * 1000
-const GITHUB_TIMEOUT_MS = 8000
 /**
- * Файлы, которые люди скачивают сами. Не считаем то, что качает само приложение при обновлении
- * (zip на macOS, AppImage на Linux), и служебные файлы (манифесты, blockmap): иначе каждое
- * обновление выглядело бы как новое скачивание.
+ * Общий с сайтом секрет: скачивания сообщает только сайт (`/download/<сборка>`), и чужие
+ * запросы не накручивают счётчик. Не задан — скачивания не принимаются.
  */
-const INSTALLER = /\.(dmg|pacman)$/i
-
+const DOWNLOADS_TOKEN = process.env.DOWNLOADS_TOKEN
 const MAX_BODY_BYTES = 4 * 1024
 /** Сколько событий с одного адреса в минуту; клиент шлёт не больше четырёх в сутки. */
 const RATE_LIMIT_PER_MINUTE = 30
@@ -41,6 +31,9 @@ const TOP_ROWS = 20
 const VERSION_FORMAT = /^[\w.+-]{1,40}$/
 const OS_FORMAT = /^[\w .+-]{1,40}$/
 const SESSION_FORMAT = /^[\w-]{1,64}$/
+/** Сборки со страницы скачивания сайта: `arm64`, `x64`, `windows`, `linux`, `pacman`. */
+const BUILD_FORMAT = /^[a-z0-9]{1,20}$/
+const ADDRESS_FORMAT = /^[0-9a-fA-F:.]{1,45}$/
 
 if (!DATABASE_URL) {
   console.error('DATABASE_URL is not set')
@@ -68,6 +61,15 @@ await db.query(`
   -- Откуда событие: \`null\` — от приложения, \`aptabase\` — перенесено из выгрузки Aptabase.
   ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS source text;
   CREATE INDEX IF NOT EXISTS usage_events_name_created_idx ON usage_events (name, created_at);
+  -- Скачивания с сайта: человек нажал «Скачать». Обновления приложения сюда не попадают.
+  CREATE TABLE IF NOT EXISTS downloads (
+    id bigserial PRIMARY KEY,
+    build text NOT NULL,
+    version text,
+    country text,
+    created_at timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE INDEX IF NOT EXISTS downloads_created_idx ON downloads (created_at);
 `)
 
 const rateWindows = new Map()
@@ -131,37 +133,38 @@ async function recordEvent(request, response) {
   reply(response, 204)
 }
 
-let downloads = { at: 0, value: null }
-
-/** Сумма скачиваний установочных файлов по всем релизам; при сбое GitHub — прошлое значение. */
-async function countDownloads() {
-  if (downloads.value !== null && Date.now() - downloads.at < DOWNLOADS_CACHE_MS) return downloads.value
-  try {
-    let total = 0
-    for (let page = 1; page <= 10; page += 1) {
-      const result = await fetch(
-        `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=100&page=${page}`,
-        {
-          headers: {
-            Accept: 'application/vnd.github+json',
-            'User-Agent': 'atox-admin',
-            ...(GITHUB_TOKEN ? { Authorization: `Bearer ${GITHUB_TOKEN}` } : {})
-          },
-          signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS)
-        }
-      )
-      if (!result.ok) throw new Error(`GitHub answered ${result.status}`)
-      const releases = await result.json()
-      for (const release of releases) {
-        for (const asset of release.assets) if (INSTALLER.test(asset.name)) total += asset.download_count
-      }
-      if (releases.length < 100) break
-    }
-    downloads = { at: Date.now(), value: total }
-  } catch (error) {
-    console.warn('Failed to count downloads', error)
+/** Сайт сообщает о скачивании: какая сборка и версия, и адрес человека — по нему страна. */
+async function recordDownload(request, response) {
+  if (!DOWNLOADS_TOKEN || request.headers.authorization !== `Bearer ${DOWNLOADS_TOKEN}`) {
+    return reply(response, 403, 'Forbidden')
   }
-  return downloads.value
+  let body
+  try {
+    body = await readJson(request)
+  } catch {
+    return reply(response, 400, 'Bad request')
+  }
+  const build = matching(body?.build, BUILD_FORMAT)
+  if (!build) return reply(response, 400, 'Unknown build')
+  // Адрес нужен только чтобы узнать страну; сам он нигде не сохраняется.
+  const address = matching(body.address, ADDRESS_FORMAT)
+  await db.query('INSERT INTO downloads (build, version, country) VALUES ($1, $2, $3)', [
+    build,
+    matching(body.version, VERSION_FORMAT),
+    (address && geoip.lookup(address)?.country) ?? null
+  ])
+  reply(response, 204)
+}
+
+/** Скачивания с сайта за период: всего и по сборкам. */
+async function countDownloads(since) {
+  const { rows } = await db.query(
+    `SELECT build AS label, count(*)::int AS count FROM downloads
+      WHERE ($1::timestamptz IS NULL OR created_at >= $1)
+      GROUP BY 1 ORDER BY count DESC, label`,
+    [since]
+  )
+  return { total: rows.reduce((sum, { count }) => sum + count, 0), builds: rows }
 }
 
 /** Сколько раз пришло событие; с `days` — только за последние `days` суток. */
@@ -227,9 +230,11 @@ async function collectStats(rangeKey) {
       breakdown('os', since),
       breakdown('country', since)
     ])
+  const downloads = await countDownloads(since)
   return {
     range: rangeKey,
-    downloads: await countDownloads(),
+    downloads: downloads.total,
+    downloadBuilds: downloads.builds,
     installs,
     daily,
     weekly,
@@ -400,7 +405,7 @@ function dashboard(stats) {
 <main>
   <header><h1>Atox</h1><nav aria-label="Period">${ranges}</nav></header>
   <div class="grid">
-    ${tile('Downloads', stats.downloads, '.dmg and Arch packages')}
+    ${tile('Downloads', stats.downloads, 'from atox.dev in the period')}
     ${tile('Installs', stats.installs, 'first launches, all time')}
     ${tile('Today', stats.daily, 'users in the last day')}
     ${tile('This week', stats.weekly, 'users in 7 days')}
@@ -415,6 +420,7 @@ function dashboard(stats) {
   </section>
   <div class="pair">
     ${bars('Countries', stats.countries, (code) => escapeHtml(code === 'Unknown' ? code : countryName(code)))}
+    ${bars('Downloads by build', stats.downloadBuilds)}
     ${bars('Operating systems', stats.systems)}
     ${bars('App versions', stats.versions)}
     ${bars('Events', stats.events)}
@@ -434,6 +440,7 @@ createServer(async (request, response) => {
   try {
     const { pathname, searchParams } = new URL(request.url ?? '/', 'http://localhost')
     if (request.method === 'POST' && pathname === '/v1/event') return await recordEvent(request, response)
+    if (request.method === 'POST' && pathname === '/v1/download') return await recordDownload(request, response)
     if (request.method !== 'GET' && request.method !== 'HEAD') return reply(response, 405, 'Method not allowed')
     if (pathname === '/health') return reply(response, 200, 'ok')
     const requested = searchParams.get('range')

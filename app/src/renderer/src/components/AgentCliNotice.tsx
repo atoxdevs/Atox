@@ -86,6 +86,10 @@ export function AgentCliNotice({ agent }: AgentCliNoticeProps) {
     )
   }
   if (!status.installed) {
+    // PATH пользователя ещё не прочитан: «не установлен» было бы неправдой.
+    if (status.checking) {
+      return null
+    }
     return (
       <div className="cli-notice" role="status">
         <Download className="icon" aria-hidden />
