@@ -90,6 +90,12 @@ const COMMAND_OUTPUT_MODEL = '<synthetic>'
 const INTERNAL_COMMAND_PREFIX = '__'
 
 /**
+ * Команды, которые Claude Code отдаёт в список, но через SDK они только отвечают, что не
+ * работают: «wizard has been removed», «not available in the Agent SDK», «isn't available here».
+ */
+const UNAVAILABLE_COMMANDS: ReadonlySet<string> = new Set(['agents', 'fast', 'focus'])
+
+/**
  * Встроенные субагенты Claude работают невидимо для пользователя. В Atox помощники запускаются
  * командой `atox` — тогда каждый из них виден в сайдбаре отдельным чатом.
  */
@@ -203,7 +209,9 @@ export const claudeDriver: AgentDriver = {
   commands(launch) {
     return withIdleSession(launch, async (session) => [
       ...(await session.supportedCommands())
-        .filter(({ name }) => !name.startsWith(INTERNAL_COMMAND_PREFIX))
+        .filter(
+          ({ name }) => !name.startsWith(INTERNAL_COMMAND_PREFIX) && !UNAVAILABLE_COMMANDS.has(name)
+        )
         .map(({ name, description, argumentHint }): AgentCommand => ({
           name,
           description,
