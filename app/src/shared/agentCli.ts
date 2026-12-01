@@ -25,6 +25,11 @@ export type AgentCliTargetBasis = 'minimum' | 'latest'
 export interface AgentCliStatus {
   agent: AgentId
   installed: boolean
+  /**
+   * Программу не нашли, но PATH пользователя ещё неизвестен (оболочка не ответила): Atox ищет
+   * дальше и не предлагает установку.
+   */
+  checking: boolean
   /** Путь к программе, которую запускает Atox. */
   executable: string | null
   /** Установленная версия; `null` — программа не ответила, какая она. */
