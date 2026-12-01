@@ -115,6 +115,11 @@ export interface AgentDriver {
   catalog(launch: AgentLaunch): Promise<AgentCatalog>
   /** Команды, которые агент выполняет из сообщения вида `/команда`, — в папке проекта. */
   commands(launch: AgentLaunch): Promise<AgentCommand[]>
+  /**
+   * Команды, которые видно без самого агента — например, файлы скиллов на диске. Нужны, когда
+   * агент не ответил на `commands`: так «/скилл» всё равно подсказывается.
+   */
+  fallbackCommands?(location: Pick<AgentLaunch, 'cwd' | 'env'>): Promise<AgentCommand[]>
   /** Плагины, которые агент загружает в папке проекта. */
   plugins(launch: AgentLaunch): Promise<PluginInfo[]>
   /** Скиллы пользователя, проекта и плагинов — без встроенных в самого агента. */
