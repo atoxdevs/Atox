@@ -603,9 +603,14 @@ class ClaudeSession implements AgentSession {
         // чата обрывает только ход и задачи не трогает. Без кнопки флаг включать нельзя:
         // зависшую задачу было бы нечем остановить.
         perTaskStopAffordance: true,
-        // Сообщения, пришедшие не от Atox (с телефона через Remote Control), Claude Code
-        // возвращает повтором: так они видны в ленте. Свои повторы Atox узнаёт по `uuid`.
-        extraArgs: { 'replay-user-messages': null }
+        extraArgs: {
+          // Claude in Chrome: через SDK Claude Code поднимает его только с этим флагом. Нет
+          // расширения или вход не через claude.ai — инструменты браузера просто не появятся.
+          chrome: null,
+          // Сообщения, пришедшие не от Atox (с телефона через Remote Control), Claude Code
+          // возвращает повтором: так они видны в ленте. Свои повторы Atox узнаёт по `uuid`.
+          'replay-user-messages': null
+        }
       }
     })
     void this.consume()

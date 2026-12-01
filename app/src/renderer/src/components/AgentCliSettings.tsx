@@ -54,7 +54,7 @@ function AgentCliCard({ agent, name }: { agent: (typeof AGENTS)[number]['id']; n
           <span className="settings__description">{details(name, status)}</span>
           {error && <span className="cli-notice__problem">{error}</span>}
         </span>
-        {running ? (
+        {running || status.checking ? (
           <LoaderCircle className="icon activity__spinner" aria-label="In progress" />
         ) : !status.installed ? (
           status.installCommand && (
@@ -109,6 +109,9 @@ function AgentCliCard({ agent, name }: { agent: (typeof AGENTS)[number]['id']; n
 }
 
 function headline(name: string, status: AgentCliStatus): string {
+  if (status.checking) {
+    return `Looking for ${name}…`
+  }
   if (!status.installed) {
     return `${name} isn’t installed`
   }
@@ -116,6 +119,9 @@ function headline(name: string, status: AgentCliStatus): string {
 }
 
 function details(name: string, status: AgentCliStatus): string {
+  if (status.checking) {
+    return ''
+  }
   if (!status.installed) {
     return status.installCommand
       ? `Atox installs it with: ${status.installCommand}`
