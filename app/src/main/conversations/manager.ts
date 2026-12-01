@@ -124,6 +124,11 @@ interface Conversation {
   disposed: boolean
   /** Модель или эффорт сменились: сессию нужно перезапустить, как только агент освободится. */
   stale: boolean
+  /**
+   * В сессии включён Remote Control: новая сессия, сменившая её (другая модель, аккаунт,
+   * обновление агента), включает его снова — иначе телефон останется с отключённым чатом.
+   */
+  remoteControl: boolean
   /** Сообщения, которые агент ещё не начал обрабатывать. */
   queue: QueuedMessage[]
   /**
@@ -832,6 +837,7 @@ export class ConversationManager {
             handoffFrom: null,
             disposed: false,
             stale: false,
+            remoteControl: false,
             queue,
             queuePaused: queue.length > 0,
             turn: null,
@@ -1087,10 +1093,28 @@ export class ConversationManager {
   /** Закрывает сессию со старыми настройками, если агент сейчас ничего не делает. */
   private restartIfIdle(conversation: Conversation): void {
     if (conversation.stale && !conversation.turn) {
+      const agent = conversation.sessionAgent
       conversation.session?.close()
       conversation.session = null
       conversation.stale = false
+      // С Remote Control сессия нужна сразу, а не со следующим сообщением из Atox: телефон
+      // пишет в неё уже сейчас.
+      const chatId = this.chatIdOf(conversation)
+      if (conversation.remoteControl && agent && chatId) {
+        this.ensureSession(chatId, conversation, agent).catch((error) =>
+          console.error('Failed to restart the agent for Remote Control', error)
+        )
+      }
     }
+  }
+
+  private chatIdOf(conversation: Conversation): string | null {
+    for (const [chatId, loaded] of this.loaded) {
+      if (loaded === conversation) {
+        return chatId
+      }
+    }
+    return null
   }
 
   /** Сессия с агентом, которому ушло сообщение; сессию прежнего агента закрывает. */
@@ -1259,10 +1283,38 @@ export class ConversationManager {
             }
             this.finishUnprompted(chatId, conversation)
           }
+        },
+        remoteMessage: (text) => {
+          if (abandoned || conversation.session !== session) {
+            return
+          }
+          // Сообщение с телефона: агент уже работает над ним, в ленте оно встаёт как обычное.
+          const item: UserMessage = {
+            kind: 'user',
+            id: randomUUID(),
+            text,
+            agent,
+            createdAt: Date.now()
+          }
+          this.emit(chatId, conversation, { type: 'item', item })
+          this.noteActivity(chatId, conversation, session)
+          this.persist(chatId, conversation)
+        },
+        remoteControlChanged: (on) => {
+          if (conversation.session === session) {
+            conversation.remoteControl = on
+          }
         }
       }
     )
     conversation.session = session
+    if (conversation.remoteControl) {
+      if (session.restoreRemoteControl) {
+        void session.restoreRemoteControl()
+      } else {
+        conversation.remoteControl = false
+      }
+    }
     return session
   }
 

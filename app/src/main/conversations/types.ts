@@ -56,6 +56,10 @@ export interface SessionEvents {
   sessionStarted(sessionId: string): void
   /** Процесс агента завершился: сессией больше пользоваться нельзя. */
   closed(): void
+  /** Сообщение пришло не из Atox, а через Remote Control (с телефона): агент уже взялся за него. */
+  remoteMessage(text: string): void
+  /** Remote Control включили или выключили — командой или потому, что связь оборвалась. */
+  remoteControlChanged(on: boolean): void
 }
 
 /** Разговор с запущенным агентом. Сообщения отправляются по одному: следующее — после `turnFinished`. */
@@ -67,6 +71,8 @@ export interface AgentSession {
   readonly worksUnprompted: boolean
   /** `images` — пути к картинкам, приложенным к сообщению. */
   send(text: string, images: readonly string[]): void
+  /** Включает Remote Control, который был включён в прежней сессии этого чата. */
+  restoreRemoteControl?(): Promise<void>
   /**
    * Просит агента остановить текущую работу; закончит он её событием `turnFinished`.
    * Отклоняется, если агент не принял просьбу: тогда остановить его может только `close`.
