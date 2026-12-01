@@ -35,6 +35,7 @@ import type { AccountIdentity } from '../../shared/accounts'
 import { AsyncQueue } from './asyncQueue'
 import { isAuthError } from './authErrors'
 import { toCatalog } from './claudeCatalog'
+import { readClaudeCommandFiles } from './claudeCommandFiles'
 import { readClaudeMcpServers, readClaudePlugins, readClaudeSkills } from './claudeIntegrations'
 import { namesAnotherAccount, remoteMessageText } from './claudeRemoteControl'
 import { displayPath, errorMessage } from './display'
@@ -219,6 +220,10 @@ export const claudeDriver: AgentDriver = {
         })),
       ...ATOX_COMMANDS
     ])
+  },
+
+  async fallbackCommands(location) {
+    return [...(await readClaudeCommandFiles(location)), ...ATOX_COMMANDS]
   },
 
   plugins(launch) {

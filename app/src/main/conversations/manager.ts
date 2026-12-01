@@ -205,6 +205,12 @@ export class ConversationManager {
   private readonly catalogs = new PromiseCache<AgentId, AgentCatalog>(AGENT_LISTS_TTL_MS)
   /** Команды по агенту и папке проекта: у проектов бывают свои команды и навыки. */
   private readonly commandLists = new PromiseCache<string, AgentCommand[]>(AGENT_LISTS_TTL_MS)
+  /**
+   * Последний полученный от агента список команд по тому же ключу. Пока список перечитывается
+   * (раз в `AGENT_LISTS_TTL_MS` агент запускается заново), подсказки берутся отсюда сразу: иначе
+   * в первые секунды после «/» скиллов в них нет и Enter отправлял бы «/скилл» вслепую.
+   */
+  private readonly knownCommands = new Map<string, AgentCommand[]>()
   /** Приложение закрывается: агенты больше не запускаются. */
   private closing = false
   /**
@@ -689,7 +695,10 @@ export class ConversationManager {
     return this.services.transcripts.flush()
   }
 
-  /** Команды агента чата для подсказок после «/»; пустой список — агент их не сообщил. */
+  /**
+   * Команды агента чата для подсказок после «/». Прежний ответ отдаётся сразу, а свежий
+   * загружается в фоне; если агент не ответил ни разу — команды, которые видно с диска.
+   */
   async commands(chatId: string): Promise<AgentCommand[]> {
     const location = this.services.store.findChat(chatId)
     if (!location) {
@@ -698,14 +707,26 @@ export class ConversationManager {
     const { chat } = location
     const directory = chatDirectory(location)
     const key = `${chat.agent}\0${directory}`
-    const commands = this.commandLists.get(key, () =>
-      this.launch(chat.agent, directory).then((launch) =>
-        this.services.drivers[chat.agent].commands(launch)
-      )
-    )
-    return commands.catch((error) => {
-      console.error(`Failed to list ${chat.agent} commands`, error)
-      return []
+    const driver = this.services.drivers[chat.agent]
+    const loaded = this.commandLists
+      .get(key, () => this.launch(chat.agent, directory).then((launch) => driver.commands(launch)))
+      .then((commands) => {
+        this.knownCommands.set(key, commands)
+        return commands
+      })
+    const failed = (error: unknown) => console.error(`Failed to list ${chat.agent} commands`, error)
+    const known = this.knownCommands.get(key)
+    if (known) {
+      loaded.catch(failed)
+      return known
+    }
+    return loaded.catch(async (error: unknown) => {
+      failed(error)
+      if (!driver.fallbackCommands) {
+        return []
+      }
+      const env = await this.services.environment().catch(() => ({}))
+      return driver.fallbackCommands({ cwd: directory, env }).catch(() => [])
     })
   }
 
@@ -1521,6 +1542,7 @@ export class ConversationManager {
   accountSignedIn(agent: AgentId): void {
     this.catalogs.clear()
     this.commandLists.clear()
+    this.knownCommands.clear()
     this.restartSessions(agent)
     this.services.onAgentListsStale(agent)
     this.services.onAccountChanged(agent)

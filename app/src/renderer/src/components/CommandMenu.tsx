@@ -3,13 +3,21 @@ import type { AgentCommand } from '../../../shared/conversation'
 
 interface CommandMenuProps {
   commands: readonly AgentCommand[]
+  /** Команды агента ещё загружаются: внизу списка видно, что он не полный. */
+  loading?: boolean
   activeIndex: number
   onHover(index: number): void
   onChoose(command: AgentCommand): void
 }
 
 /** Подсказки команд над полем ввода, пока набирается «/команда». */
-export function CommandMenu({ commands, activeIndex, onHover, onChoose }: CommandMenuProps) {
+export function CommandMenu({
+  commands,
+  loading = false,
+  activeIndex,
+  onHover,
+  onChoose
+}: CommandMenuProps) {
   const listRef = useRef<HTMLUListElement>(null)
 
   // Выбранная стрелками команда всегда видна в списке.
@@ -37,6 +45,11 @@ export function CommandMenu({ commands, activeIndex, onHover, onChoose }: Comman
           <span className="command-menu__description">{command.description}</span>
         </li>
       ))}
+      {loading && (
+        <li role="option" aria-disabled="true" className="command-menu__item command-menu__item--loading">
+          <span className="command-menu__description">Loading commands and skills…</span>
+        </li>
+      )}
     </ul>
   )
 }
