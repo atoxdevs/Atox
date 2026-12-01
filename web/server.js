@@ -37,6 +37,17 @@ const ASSET_URL_CACHE_MS = 10 * 60 * 1000
 const GITHUB_TIMEOUT_MS = 5000
 
 /**
+ * Куда сайт сообщает о скачиваниях — в админку: по `/download/<сборка>` видно, что человек
+ * нажал «Скачать», а не приложение скачало обновление. Без общего с админкой токена сайт
+ * ничего не сообщает.
+ */
+const DOWNLOADS_URL = process.env.DOWNLOADS_URL || 'https://admin.atox.dev/v1/download'
+const DOWNLOADS_TOKEN = process.env.DOWNLOADS_TOKEN
+const DOWNLOADS_TIMEOUT_MS = 3000
+/** Поисковые роботы и программы предпросмотра ссылок: их заходы не считаются скачиваниями. */
+const ROBOT = /bot|crawl|spider|preview|slurp|curl|wget|python|monitor/i
+
+/**
  * Сборки Atox: адрес `/download/<сборка>` → файл релиза. В манифесте платформы под каждую
  * архитектуру указан файл обновления; файл для скачивания — той же сборки и назван так же,
  * отличается только окончание имени: `Atox-0.1.42-arm64.zip` → `Atox-0.1.42-arm64.dmg`.
@@ -303,10 +314,33 @@ function redirect(response, location, status = 302) {
   send(response, status, { Location: location, 'Cache-Control': 'no-store' })
 }
 
-async function handleDownload(response, build) {
+async function handleDownload(request, response, build) {
   const release = await latestRelease()
+  const target = release?.downloads[build]
+  if (target) {
+    reportDownload(request, build, release.version)
+  }
   // Без сведений о релизе человек возвращается на страницу скачивания.
-  redirect(response, release?.downloads[build] ?? '/download')
+  redirect(response, target ?? '/download')
+}
+
+/** Сообщает админке о скачивании, не задерживая ответ человеку. */
+function reportDownload(request, build, version) {
+  if (!DOWNLOADS_TOKEN) return
+  // Проверки ссылок (HEAD) и роботы файл не скачивают: человек — это GET из браузера.
+  const agent = request.headers['user-agent']
+  if (request.method !== 'GET' || !agent || ROBOT.test(agent)) return
+  const forwarded = request.headers['x-forwarded-for']
+  const address =
+    (typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : '') ||
+    request.socket.remoteAddress ||
+    ''
+  fetch(DOWNLOADS_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${DOWNLOADS_TOKEN}` },
+    body: JSON.stringify({ build, version, address }),
+    signal: AbortSignal.timeout(DOWNLOADS_TIMEOUT_MS)
+  }).catch((error) => console.warn('Failed to report a download', error.message))
 }
 
 /**
@@ -373,7 +407,7 @@ const server = createServer(async (request, response) => {
     }
     const [, section, build, file, ...rest] = pathname.split('/')
     if (section === 'download' && Object.hasOwn(BUILDS, build)) {
-      return await handleDownload(response, build)
+      return await handleDownload(request, response, build)
     }
     if (`/${section}` === UPDATES_PATH && RELEASE_TAG.test(build ?? '') && ASSET_NAME.test(file ?? '') && rest.length === 0) {
       return await handleUpdateFile(response, build, file)
