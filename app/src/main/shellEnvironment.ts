@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { appendFile, readFile, stat, writeFile } from 'node:fs/promises'
 import { userInfo } from 'node:os'
 import { delimiter, dirname, sep } from 'node:path'
 import { IS_WINDOWS } from '../shared/platform'
@@ -46,6 +47,18 @@ const SHELL_OWN_KEYS = new Set(['_', 'PWD', 'OLDPWD', 'SHLVL'])
 /** Интерактивная оболочка читает .zshrc; если он завис, агенты не должны ждать вечно. */
 const READ_TIMEOUT_MS = 10_000
 
+/**
+ * Повторное чтение после неудачи — в фоне, никто его не ждёт: можно дать оболочке больше
+ * времени. Сразу после входа в систему профиль с nvm бывает медленнее обычного.
+ */
+const RETRY_TIMEOUT_MS = 30_000
+
+/** Паузы перед повторными чтениями после неудачи; потом окружение перечитывается по фокусу. */
+const RETRY_DELAYS_MS = [5_000, 30_000, 2 * 60_000, 5 * 60_000] as const
+
+/** Журнал неудачных чтений больше этого начинается заново. */
+const MAX_LOG_BYTES = 64 * 1024
+
 /** Сколько ждать конца вывода после выхода оболочки. */
 const OUTPUT_GRACE_MS = 500
 
@@ -63,6 +76,23 @@ const OUTPUT_MARKER = '__ATOX_ENVIRONMENT__'
 const FOCUS_REFRESH_INTERVAL_MS = 5 * 60 * 1000
 
 type Environment = Record<string, string>
+
+/**
+ * Откуда взято окружение: из оболочки входа; из сохранённого PATH прошлого удачного чтения —
+ * оболочка не ответила; или только окружение процесса — PATH пользователя неизвестен.
+ */
+type EnvironmentSource = 'shell' | 'saved' | 'process'
+
+/** Файлы окружения в данных Atox. */
+export interface ShellEnvironmentFiles {
+  /**
+   * PATH последнего удачного чтения: им Atox пользуется, если оболочка не ответила. Хранится
+   * только PATH — остальное окружение (ключи и токены из профиля) на диск не пишется.
+   */
+  savedPath: string
+  /** Почему оболочку не удалось прочитать: таймаут, ошибка запуска, непонятный вывод. */
+  log: string
+}
 
 export function resolveShell(): string {
   if (IS_WINDOWS) {
@@ -89,19 +119,45 @@ export class ShellEnvironment {
   /** Идущее перечитывание: пока оно не закончилось, `get` отдаёт прежнее окружение. */
   private refreshing: Promise<Environment> | null = null
   private readAt = 0
+  private source: EnvironmentSource = 'process'
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
+  private retries = 0
+  private readonly recoveredListeners = new Set<() => void>()
 
   /**
    * `pathPrefix` — каталоги, которые встают в начало PATH. Нужны только в разработке: так
    * проверяют обновление агентов на подставной программе, не трогая настоящую.
+   * `files` — где хранить PATH прошлого чтения и журнал неудач; без них ничего не пишется.
    */
-  constructor(private readonly pathPrefix: string | null = null) {}
+  constructor(
+    private readonly pathPrefix: string | null = null,
+    private readonly files: ShellEnvironmentFiles | null = null
+  ) {}
 
   get(): Promise<Environment> {
-    // Без профиля агенты найдутся хуже, но запустятся с тем, что есть у процесса.
-    this.environment ??= this.read().then((environment) =>
-      this.withPathPrefix(environment ?? sessionEnvironment())
-    )
+    this.environment ??= this.read(READ_TIMEOUT_MS).then(async (environment) => {
+      if (environment) {
+        this.source = 'shell'
+        return this.withPathPrefix(environment)
+      }
+      return this.withPathPrefix(await this.fallback())
+    })
     return this.environment
+  }
+
+  /**
+   * PATH пользователя известен: прочитан из оболочки сейчас или сохранён с прошлого раза.
+   * Если нет, агента, которого не нашли, нельзя считать не установленным: его папки в PATH
+   * может просто не быть.
+   */
+  knowsPath(): boolean {
+    return this.source !== 'process'
+  }
+
+  /** Оболочку прочитали после неудачи: агентов нужно искать заново. */
+  onRecovered(listener: () => void): () => void {
+    this.recoveredListeners.add(listener)
+    return () => this.recoveredListeners.delete(listener)
   }
 
   private withPathPrefix(environment: Environment): Environment {
@@ -126,13 +182,8 @@ export class ShellEnvironment {
     if (Date.now() - this.readAt < maxAgeMs) {
       return current
     }
-    this.refreshing ??= this.read()
-      .then((environment) => {
-        if (environment) {
-          this.environment = Promise.resolve(this.withPathPrefix(environment))
-        }
-        return environment ? this.withPathPrefix(environment) : current
-      })
+    this.refreshing ??= this.read(READ_TIMEOUT_MS)
+      .then((environment) => (environment ? this.adopt(environment) : current))
       .finally(() => {
         this.refreshing = null
       })
@@ -144,8 +195,57 @@ export class ShellEnvironment {
     void this.fresh(FOCUS_REFRESH_INTERVAL_MS)
   }
 
+  /** Окружение, когда оболочка не ответила: процесса, но с PATH прошлого удачного чтения. */
+  private async fallback(): Promise<Environment> {
+    const environment = sessionEnvironment()
+    const saved = await this.savedPath()
+    this.source = saved ? 'saved' : 'process'
+    this.scheduleRetry()
+    return saved ? { ...environment, PATH: saved } : environment
+  }
+
+  /** Прочитанное окружение становится текущим; если до этого была замена — об этом узнают. */
+  private adopt(environment: Environment): Environment {
+    const withPrefix = this.withPathPrefix(environment)
+    this.environment = Promise.resolve(withPrefix)
+    const recovered = this.source !== 'shell'
+    this.source = 'shell'
+    this.retries = 0
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+    if (recovered) {
+      for (const listener of this.recoveredListeners) {
+        listener()
+      }
+    }
+    return withPrefix
+  }
+
+  /** Перечитывает оболочку в фоне, пока она не ответит или не кончатся попытки. */
+  private scheduleRetry(): void {
+    if (this.retryTimer || this.source === 'shell' || this.retries >= RETRY_DELAYS_MS.length) {
+      return
+    }
+    const delay = RETRY_DELAYS_MS[this.retries]
+    this.retries += 1
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      void this.read(RETRY_TIMEOUT_MS).then((environment) => {
+        if (environment) {
+          this.adopt(environment)
+        } else {
+          this.scheduleRetry()
+        }
+      })
+    }, delay)
+    // Повтор не должен держать процесс: при выходе из приложения он не нужен.
+    this.retryTimer.unref?.()
+  }
+
   /** Окружение оболочки входа; `null` — прочитать его не получилось. */
-  private async read(): Promise<Environment | null> {
+  private async read(timeoutMs: number): Promise<Environment | null> {
     this.readAt = Date.now()
     // На Windows оболочки входа нет: окружение пользователя приложение получает от системы.
     if (IS_WINDOWS) {
@@ -154,17 +254,63 @@ export class ShellEnvironment {
     try {
       const stdout = await runLoginShell(
         `printf '%s' ${OUTPUT_MARKER}; env -0; printf '%s' ${OUTPUT_MARKER}`,
-        sessionEnvironment()
+        sessionEnvironment(),
+        timeoutMs
       )
       const parsed = parseEnvironment(stdout)
       if (parsed) {
+        void this.savePath(parsed['PATH'])
         return { ...parsed, LANG: parsed['LANG'] ?? FALLBACK_LANG }
       }
-      console.error('Could not parse the login shell environment')
+      await this.logFailure('Could not parse the login shell environment')
     } catch (error) {
-      console.error('Failed to read the login shell environment', error)
+      await this.logFailure(
+        `Failed to read the login shell environment: ${error instanceof Error ? error.message : String(error)}`
+      )
     }
     return null
+  }
+
+  private async savedPath(): Promise<string | null> {
+    if (!this.files) {
+      return null
+    }
+    try {
+      const { path } = JSON.parse(await readFile(this.files.savedPath, 'utf8')) as {
+        path?: unknown
+      }
+      return typeof path === 'string' && path ? path : null
+    } catch {
+      return null
+    }
+  }
+
+  private async savePath(path: string | undefined): Promise<void> {
+    if (!this.files || !path) {
+      return
+    }
+    try {
+      await writeFile(this.files.savedPath, JSON.stringify({ path, savedAt: Date.now() }))
+    } catch (error) {
+      console.error('Failed to save the login shell PATH', error)
+    }
+  }
+
+  private async logFailure(message: string): Promise<void> {
+    console.error(message)
+    if (!this.files) {
+      return
+    }
+    const line = `${new Date().toISOString()} ${message}\n`
+    try {
+      const size = await stat(this.files.log).then(
+        ({ size }) => size,
+        () => 0
+      )
+      await (size > MAX_LOG_BYTES ? writeFile : appendFile)(this.files.log, line)
+    } catch (error) {
+      console.error('Failed to write the login shell log', error)
+    }
   }
 }
 
@@ -176,7 +322,11 @@ export class ShellEnvironment {
  * процессов получает SIGKILL, а после выхода оболочки ответ не ждёт закрытия вывода дольше
  * короткой паузы. Код выхода не важен: окружение проверяется по меткам вокруг вывода.
  */
-function runLoginShell(command: string, env: Record<string, string>): Promise<string> {
+function runLoginShell(
+  command: string,
+  env: Record<string, string>,
+  timeoutMs: number
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(resolveShell(), ['-l', '-i', '-c', command], {
       env,
@@ -202,8 +352,8 @@ function runLoginShell(command: string, env: Record<string, string>): Promise<st
       }
     }
     const timer = setTimeout(
-      () => finish(new Error(`The login shell did not finish in ${READ_TIMEOUT_MS} ms`)),
-      READ_TIMEOUT_MS
+      () => finish(new Error(`The login shell did not finish in ${timeoutMs} ms`)),
+      timeoutMs
     )
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => {

@@ -40,6 +40,11 @@ export class AgentDetector {
     this.executables = Promise.resolve(await findAgents(await this.shell.fresh(0)))
   }
 
+  /** Ищет агентов заново в текущем окружении: оболочка только что ответила после неудачи. */
+  async refresh(): Promise<void> {
+    this.executables = Promise.resolve(await findAgents(await this.shell.get()))
+  }
+
   /** Путь к программе агента; `null` — агент не установлен. */
   async executable(agent: AgentId): Promise<string | null> {
     const path = (await this.known()).get(agent)
