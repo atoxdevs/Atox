@@ -44,3 +44,12 @@ export function ChatStatus({ status, backgroundTasks = 0 }: ChatStatusProps) {
     </span>
   )
 }
+
+/** Тот же кружок без подписи — для мест, где подпись несёт сама кнопка (вкладки пространств). */
+export function StatusDot({ status }: { status: ChatActivityStatus }) {
+  return (
+    <span className="chat-status" aria-hidden>
+      <span className="chat-status__dot" data-status={status} />
+    </span>
+  )
+}

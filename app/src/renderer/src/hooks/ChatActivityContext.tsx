@@ -3,12 +3,14 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type ReactNode
 } from 'react'
 import { isWorkerChat } from '../../../shared/chats'
+import type { Project } from '../../../shared/models'
 import { ChatActivityTracker, type ChatActivityStatus } from '../lib/chatActivity'
 import { playChime } from '../lib/chime'
 import { useProjectsContext } from './ProjectsContext'
@@ -197,4 +199,86 @@ export function useBackgroundTaskCount(
   return useSyncExternalStore(subscribe, () =>
     [chatId, ...workerChatIds].reduce((sum, id) => sum + tracker.backgroundTaskCount(id), 0)
   )
+}
+
+/** Состояния, которые есть смысл показывать у пространства, — в порядке важности. */
+export const SPACE_STATUS_PRIORITY = ['waiting', 'working', 'background', 'unread'] as const
+
+export type SpaceActivityCounts = Record<(typeof SPACE_STATUS_PRIORITY)[number], number>
+
+export interface SpaceActivity {
+  /** Самое важное состояние среди чатов пространства. */
+  status: ChatActivityStatus
+  /** Сколько чатов пространства в каждом состоянии. */
+  counts: SpaceActivityCounts
+}
+
+const IDLE_SPACE: SpaceActivity = {
+  status: 'idle',
+  counts: { waiting: 0, working: 0, background: 0, unread: 0 }
+}
+
+/**
+ * Сводное состояние каждого пространства: все чаты его проектов вместе с помощниками
+ * и ответвлениями. Одна подписка на трекер на все пространства; пока числа не изменились,
+ * возвращается тот же объект, и перерисовки нет.
+ */
+export function useSpaceActivity(projects: readonly Project[]): ReadonlyMap<string, SpaceActivity> {
+  const tracker = useChatActivityTracker()
+  const chatIdsBySpace = useMemo(() => {
+    const bySpace = new Map<string, string[]>()
+    for (const project of projects) {
+      const chatIds = bySpace.get(project.spaceId) ?? []
+      chatIds.push(...project.chats.map(({ id }) => id))
+      bySpace.set(project.spaceId, chatIds)
+    }
+    return bySpace
+  }, [projects])
+  const subscribe = useCallback((listener: () => void) => tracker.subscribe(listener), [tracker])
+  const cacheRef = useRef<ReadonlyMap<string, SpaceActivity>>(new Map())
+  return useSyncExternalStore(subscribe, () => {
+    const next = new Map<string, SpaceActivity>()
+    for (const [spaceId, chatIds] of chatIdsBySpace) {
+      const counts: SpaceActivityCounts = {
+        waiting: 0,
+        working: 0,
+        background: 0,
+        unread: 0
+      }
+      for (const chatId of chatIds) {
+        const status = tracker.status(chatId)
+        if (status !== 'idle') {
+          counts[status]++
+        }
+      }
+      const status = SPACE_STATUS_PRIORITY.find((key) => counts[key] > 0) ?? 'idle'
+      next.set(spaceId, status === 'idle' ? IDLE_SPACE : { status, counts })
+    }
+    const cached = cacheRef.current
+    if (sameSpaceActivity(cached, next)) {
+      return cached
+    }
+    cacheRef.current = next
+    return next
+  })
+}
+
+function sameSpaceActivity(
+  a: ReadonlyMap<string, SpaceActivity>,
+  b: ReadonlyMap<string, SpaceActivity>
+): boolean {
+  if (a.size !== b.size) {
+    return false
+  }
+  for (const [spaceId, activity] of b) {
+    const other = a.get(spaceId)
+    if (
+      !other ||
+      other.status !== activity.status ||
+      SPACE_STATUS_PRIORITY.some((key) => other.counts[key] !== activity.counts[key])
+    ) {
+      return false
+    }
+  }
+  return true
 }
