@@ -289,6 +289,13 @@ export type TimelineItem =
       attempt: number
       /** Сколько попыток всего. */
       attempts: number
+      /**
+       * Почему ход оборвался: `restart` — Atox закрыли или он упал посреди хода, и после запуска
+       * чат продолжает работу сам; нет — пропала сеть или упал процесс агента.
+       */
+      cause?: ReconnectCause
+      /** Попытки кончились, и ход можно продолжить кнопкой «Retry». */
+      retryable?: boolean
     }
   /** Сообщения в чате начал получать другой агент — строка перед первым из них. */
   | { kind: 'agent-switch'; id: string; agent: AgentId }
@@ -313,6 +320,9 @@ export type TimelineItemKind = TimelineItem['kind']
  * `failed` — попытки кончились; `stopped` — ход остановили, пока ждали повтора.
  */
 export type ReconnectStatus = 'offline' | 'retrying' | 'recovered' | 'failed' | 'stopped'
+
+/** `restart` — ход оборвал перезапуск Atox; `connection` — сеть или упавший процесс агента. */
+export type ReconnectCause = 'connection' | 'restart'
 
 export type UserMessage = Extract<TimelineItem, { kind: 'user' }>
 

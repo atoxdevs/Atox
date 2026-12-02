@@ -73,6 +73,14 @@ const FOLDED_KINDS: ReadonlySet<TimelineItemKind> = new Set([
 ])
 
 /**
+ * Сворачивается ли элемент в «Worked for». Ход, который так и не удалось продолжить, остаётся
+ * на виду, как ошибка: под ним кнопка «Retry».
+ */
+function isFolded(item: TimelineItem): boolean {
+  return FOLDED_KINDS.has(item.kind) && !(item.kind === 'reconnect' && item.status === 'failed')
+}
+
+/**
  * Сообщение моложе этого только что отправлено и появляется с анимацией; старые сообщения
  * при открытии чата появляются сразу.
  */
@@ -434,7 +442,7 @@ function Turn({ chatId, user, items, live, tokens, visible }: TurnProps) {
   }
   const finishedAt = knownFinish(user)
   const answer = answerIndices(items)
-  const work = items.filter((item, index) => !answer.has(index) && FOLDED_KINDS.has(item.kind))
+  const work = items.filter((item, index) => !answer.has(index) && isFolded(item))
   return (
     <>
       <WorkSummary
@@ -447,7 +455,7 @@ function Turn({ chatId, user, items, live, tokens, visible }: TurnProps) {
           <Markdown key={item.id} text={item.text} preserveLineBreaks={item.commandOutput} />
         ) : answer.has(index) && item.kind === 'reasoning' ? (
           <Markdown key={item.id} text={item.text} />
-        ) : FOLDED_KINDS.has(item.kind) ? null : (
+        ) : isFolded(item) ? null : (
           <TimelineEntry key={item.id} chatId={chatId} item={item} />
         )
       )}
@@ -635,7 +643,7 @@ function TimelineEntry({ chatId, item }: { chatId: string; item: TimelineItem })
     case 'compaction':
       return <CompactionNotice item={item} />
     case 'reconnect':
-      return <ReconnectNotice item={item} />
+      return <ReconnectNotice chatId={chatId} item={item} />
     case 'image':
       return <GeneratedImage item={item} />
     case 'agent-switch':
@@ -689,23 +697,57 @@ function ErrorMessage({
   )
 }
 
-/** Ход оборвался, и Atox продолжает его сам: тихая строка вместо сырой ошибки. */
-function ReconnectNotice({ item }: { item: Extract<TimelineItem, { kind: 'reconnect' }> }) {
+/**
+ * Ход оборвался — пропала сеть, упал агент или перезапустился Atox, — и Atox продолжает его
+ * сам: тихая строка вместо сырой ошибки. Не вышло — кнопка «Retry» пробует снова.
+ */
+function ReconnectNotice({
+  chatId,
+  item
+}: {
+  chatId: string
+  item: Extract<TimelineItem, { kind: 'reconnect' }>
+}) {
+  const [retrying, setRetrying] = useState(false)
   const waiting = item.status === 'offline' || item.status === 'retrying'
   const Icon = waiting ? LoaderCircle : item.status === 'recovered' ? RotateCw : WifiOff
-  const text = {
-    offline: 'Connection lost. Waiting for the network…',
-    retrying: `Connection lost. Reconnecting (attempt ${item.attempt} of ${item.attempts})…`,
-    recovered: 'Connection lost. Reconnected and continued',
-    failed: 'Connection lost. Couldn’t reconnect',
-    stopped: 'Connection lost'
-  }[item.status]
+  const text = (item.cause === 'restart' ? RESTART_TEXT : CONNECTION_TEXT)[item.status](item)
+  const retry = () => {
+    setRetrying(true)
+    void window.atox.conversations.retryTurn(chatId, item.id).finally(() => setRetrying(false))
+  }
   return (
     <div className="reconnect" data-status={item.status} role="status">
       <Icon className={waiting ? 'icon activity__spinner' : 'icon'} aria-hidden />
       <span>{text}</span>
+      {item.status === 'failed' && item.retryable && (
+        <button type="button" className="reconnect__retry" disabled={retrying} onClick={retry}>
+          Retry
+        </button>
+      )}
     </div>
   )
+}
+
+type ReconnectItem = Extract<TimelineItem, { kind: 'reconnect' }>
+type ReconnectTexts = Record<ReconnectItem['status'], (item: ReconnectItem) => string>
+
+const CONNECTION_TEXT: ReconnectTexts = {
+  offline: () => 'Connection lost. Waiting for the network…',
+  retrying: ({ attempt }) =>
+    attempt > 1 ? `Connection lost. Reconnecting (attempt ${attempt})…` : 'Connection lost. Reconnecting…',
+  recovered: () => 'Connection lost. Reconnected and resumed',
+  failed: () => 'Connection lost. Couldn’t resume',
+  stopped: () => 'Connection lost'
+}
+
+const RESTART_TEXT: ReconnectTexts = {
+  offline: () => 'Atox restarted. Waiting for the network to resume…',
+  retrying: ({ attempt }) =>
+    attempt > 1 ? `Atox restarted. Resuming (attempt ${attempt})…` : 'Atox restarted. Resuming…',
+  recovered: () => 'Resumed after Atox restarted',
+  failed: () => 'Atox restarted. Couldn’t resume',
+  stopped: () => 'Atox restarted'
 }
 
 /** Разделитель в ленте: агент сжимает разговор, всё выше осталось только в сводке. */
