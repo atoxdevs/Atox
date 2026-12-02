@@ -455,8 +455,14 @@ function Turn({ chatId, user, items, live, tokens, visible }: TurnProps) {
   )
 }
 
-/** «Stopped after 40s» под оборванным ответом: агента остановили, дальше он не писал. */
+/**
+ * «Stopped after 40s» под оборванным ответом: агента остановили, дальше он не писал. В
+ * ответвлении — «Stopped at fork»: ход оборван копированием, а продолжается в исходном чате.
+ */
 function StoppedNote({ user }: { user: UserItem }) {
+  if (user.stoppedAtFork) {
+    return <div className="turn-stopped">Stopped at fork</div>
+  }
   const finishedAt = knownFinish(user)
   return (
     <div className="turn-stopped">

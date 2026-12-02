@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { isAgentId, type AgentId } from '../../shared/agents'
 import type { ConversationUsage, TimelineItem, UserMessage } from '../../shared/conversation'
 import { JsonFileWriter, readVersionedJson } from '../jsonFile'
+import { isForkOrigin, type ForkOrigin } from './handoff'
 
 const TRANSCRIPT_VERSION = 1
 
@@ -33,6 +34,11 @@ export interface Transcript {
    * сразу, а не только после следующего ответа. Нет — агент её ещё не сообщал.
    */
   usage?: ConversationUsage
+  /**
+   * Чат ответвлён, и агент ещё не получил об этом пояснения: оно уйдёт с первым сообщением
+   * пользователя и после ответа на него пропадёт.
+   */
+  forkedFrom?: ForkOrigin
 }
 
 interface TranscriptFile extends Transcript {
@@ -68,7 +74,8 @@ export class TranscriptStore {
       sessionId: typeof data?.sessionId === 'string' ? data.sessionId : null,
       sessionAgent: isAgentId(data?.sessionAgent) ? data.sessionAgent : null,
       lastAgent: isAgentId(data?.lastAgent) ? data.lastAgent : null,
-      ...(isUsage(data?.usage) && { usage: data.usage })
+      ...(isUsage(data?.usage) && { usage: data.usage }),
+      ...(isForkOrigin(data?.forkedFrom) && { forkedFrom: data.forkedFrom })
     }
   }
 
