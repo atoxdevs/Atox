@@ -1,6 +1,13 @@
 import { tmpdir, userInfo } from 'node:os'
 import { basename, delimiter, join } from 'node:path'
-import { app, BrowserWindow, nativeTheme, net, protocol, shell as electronShell } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  nativeTheme,
+  powerMonitor,
+  protocol,
+  shell as electronShell
+} from 'electron'
 import { AccountService } from './accounts/service'
 import { AgentCliService } from './agentCli'
 import { AgentDetector } from './agents'
@@ -12,6 +19,8 @@ import { AGENTS } from '../shared/agents'
 import { createCodexDriver } from './conversations/codex'
 import { ConversationManager } from './conversations/manager'
 import { TranscriptStore } from './conversations/transcripts'
+import { InFlightStore } from './conversations/inFlight'
+import { hasNetwork } from './network'
 import { installDesktopEntry } from './desktopEntry'
 import { GitBranchTracker } from './gitBranches'
 import {
@@ -82,6 +91,8 @@ const ACCOUNTS_STARTUP_DELAY_MS = 3_000
 const ACCOUNTS_DIRECTORY_NAME = 'accounts'
 /** Каталог с лентами чатов: у каждого чата свой файл. */
 const TRANSCRIPTS_DIRECTORY_NAME = 'conversations'
+/** Какие чаты работали: после перезапуска Atox они продолжат сами. */
+const IN_FLIGHT_FILE_NAME = 'interrupted-turns.json'
 
 /** Собранная команда `atox` для агентов — рядом с main-процессом. */
 const CLI_SCRIPT = join('out', 'main', 'atox.js')
@@ -127,6 +138,7 @@ async function bootstrap(): Promise<void> {
   const tokenSpend = await TokenSpendLedger.load(join(userData, TOKEN_SPEND_FILE_NAME))
   tokenSpend.onChange(broadcastTokenSpend)
   const transcripts = await TranscriptStore.open(join(userData, TRANSCRIPTS_DIRECTORY_NAME))
+  const inFlight = await InFlightStore.load(join(userData, IN_FLIGHT_FILE_NAME))
   const binDirectory = join(userData, 'bin')
   const cliPath = await installCli(
     binDirectory,
@@ -190,12 +202,13 @@ async function bootstrap(): Promise<void> {
     join(userData, ACCOUNTS_DIRECTORY_NAME)
   )
   const conversations = new ConversationManager({
-    isOnline: () => net.isOnline(),
+    isOnline: hasNetwork,
     store,
     agents,
     drivers,
     accounts,
     transcripts,
+    inFlight,
     environment: agentEnvironment,
     onEvent: (event) => {
       broadcastConversationEvent(event)
@@ -403,6 +416,12 @@ async function bootstrap(): Promise<void> {
   }
 
   createMainWindow()
+  // Чаты, которые работали, когда Atox закрылся или упал, продолжают сами — не дожидаясь, пока
+  // пользователь что-нибудь напишет.
+  void conversations.resumeInterrupted()
+  // После сна соединения агентов оборваны, а таймеры повторов стояли: ходы, которые ждут
+  // повтора, пробуют сразу.
+  powerMonitor.on('resume', () => conversations.wake())
 
   // На macOS приложение живёт без окон: клик по иконке в доке открывает окно заново.
   app.on('activate', showMainWindow)

@@ -191,6 +191,8 @@ export interface AtoxApi {
     answerRequest(chatId: string, itemId: string, answer: RequestAnswer): Promise<void>
     /** Вход в аккаунт агента чата — кнопка под ошибкой входа, то же, что `/login`. */
     signIn(chatId: string): Promise<void>
+    /** Кнопка «Retry» под ходом, который не удалось продолжить после обрыва (`itemId` — его строка). */
+    retryTurn(chatId: string, itemId: string): Promise<void>
     /** События ленты одного чата. */
     onEvent(chatId: string, listener: (event: ConversationEvent) => void): () => void
     /** В каком-либо чате что-то произошло: пора обновить обзор агентов. */
@@ -517,6 +519,7 @@ export const IpcChannel = {
   ConversationsReorderQueued: 'conversations:reorder-queued',
   ConversationsAnswerRequest: 'conversations:answer-request',
   ConversationsSignIn: 'conversations:sign-in',
+  ConversationsRetryTurn: 'conversations:retry-turn',
   ConversationsCommands: 'conversations:commands',
   ConversationsRunCommand: 'conversations:run-command',
   ConversationsContext: 'conversations:context',

@@ -83,7 +83,7 @@ function confirmQuit(working: number): Promise<boolean> {
   const location = working === 1 ? 'in a chat' : `in ${working} chats`
   return confirm(BrowserWindow.getFocusedWindow(), {
     message: 'Quit Atox?',
-    detail: describeWorkingAgents(working, location, 'Quitting'),
+    detail: `${describeWorkingAgents(working, location, 'Quitting')} The work resumes on its own when you open Atox again.`,
     confirmLabel: 'Quit'
   })
 }

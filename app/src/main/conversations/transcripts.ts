@@ -68,7 +68,7 @@ export class TranscriptStore {
     // Лента сохраняется по ходу работы агента: прерванный ответ кончился не раньше записи файла.
     const savedAt = (await stat(this.path(chatId)).catch(() => null))?.mtimeMs
     return {
-      items: items.map((item) => settleItem(item, savedAt)),
+      items: items.map((item) => withoutRetry(settleItem(item, savedAt))),
       // Файлы прежних версий очереди не хранили.
       queue: Array.isArray(data?.queue) ? data.queue.filter(isQueuedMessage) : [],
       sessionId: typeof data?.sessionId === 'string' ? data.sessionId : null,
@@ -112,6 +112,18 @@ export class TranscriptStore {
   private path(chatId: string): string {
     return join(this.directory, `${chatId}.json`)
   }
+}
+
+/**
+ * Кнопка «Retry» продолжает ход, который Atox помнит в памяти; после перезапуска его уже нет —
+ * продолжить можно, отправив сообщение.
+ */
+function withoutRetry(item: TimelineItem): TimelineItem {
+  if (item.kind !== 'reconnect' || !item.retryable) {
+    return item
+  }
+  const { retryable: _retryable, ...rest } = item
+  return rest
 }
 
 /** Заполненность контекста из файла: числа, иначе кольцо показало бы мусор. */
@@ -158,9 +170,11 @@ export function settleItem(item: TimelineItem, endedAt?: number): TimelineItem {
     case 'approval':
     case 'question':
       return item.status === 'pending' ? { ...item, status: 'cancelled' } : item
+    // Ход, который ждал повтора, кончился вместе с работой агента: если его продолжат (после
+    // перезапуска Atox), об этом скажет новая строка.
     case 'reconnect':
       return item.status === 'offline' || item.status === 'retrying'
-        ? { ...item, status: 'failed' }
+        ? { ...item, status: 'stopped' }
         : item
     default:
       return item

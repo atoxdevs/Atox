@@ -58,6 +58,18 @@ export function ChatActivityProvider({ children }: { children: ReactNode }) {
     const stopBackground = window.atox.conversations.onBackgroundTasksChange((chatId, count) =>
       tracker.reportBackgroundTasks(chatId, count)
     )
+    // Чаты, которые начали работать до того, как окно подписалось на события: например,
+    // продолжили сами после перезапуска Atox или окно перезагрузили посреди хода.
+    void window.atox.conversations.summaries().then((summaries) => {
+      for (const { chatId, running, waitingFor } of summaries) {
+        if (running && !tracker.isTracked(chatId)) {
+          tracker.reportRunning(chatId, true)
+          if (waitingFor) {
+            tracker.reportWaiting(chatId, waitingFor)
+          }
+        }
+      }
+    })
     return () => {
       stopRunning()
       stopWaiting()
