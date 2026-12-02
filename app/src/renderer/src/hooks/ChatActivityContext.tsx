@@ -55,13 +55,18 @@ export function ChatActivityProvider({ children }: { children: ReactNode }) {
     const stopWaiting = window.atox.conversations.onWaitingChange((chatId, waitingFor) =>
       tracker.reportWaiting(chatId, waitingFor)
     )
+    const stopBackground = window.atox.conversations.onBackgroundTasksChange((chatId, count) =>
+      tracker.reportBackgroundTasks(chatId, count)
+    )
     return () => {
       stopRunning()
       stopWaiting()
+      stopBackground()
     }
   }, [tracker])
 
   // Число на иконке в доке — сколько чатов ждут пользователя, как непрочитанные в почте.
+  // Работа агента, в том числе в фоне, внимания не требует и в число не входит.
   useEffect(() => {
     let shown: number | null = null
     const sync = () => {
@@ -150,11 +155,11 @@ export function useChatActivityTracker(): ChatActivityTracker {
 }
 
 /** Что важнее показать у чата, если у него и его помощников разные состояния. */
-const GROUP_STATUS_PRIORITY: readonly ChatActivityStatus[] = ['waiting', 'working']
+const GROUP_STATUS_PRIORITY: readonly ChatActivityStatus[] = ['waiting', 'working', 'background']
 
 /**
  * Состояние чата для индикатора. `workerChatIds` — его помощники: пока хоть один ждёт ответа
- * или работает, индикатор чата показывает это. У самих помощников индикатора нет.
+ * или работает, в том числе в фоне, индикатор чата показывает это.
  */
 export function useChatActivity(
   chatId: string,
@@ -168,4 +173,16 @@ export function useChatActivity(
       GROUP_STATUS_PRIORITY.find((status) => statuses.includes(status)) ?? tracker.status(chatId)
     )
   })
+}
+
+/** Сколько фоновых задач идёт у агентов чата и его помощников — для подсказки индикатора. */
+export function useBackgroundTaskCount(
+  chatId: string,
+  workerChatIds: readonly string[] = []
+): number {
+  const tracker = useChatActivityTracker()
+  const subscribe = useCallback((listener: () => void) => tracker.subscribe(listener), [tracker])
+  return useSyncExternalStore(subscribe, () =>
+    [chatId, ...workerChatIds].reduce((sum, id) => sum + tracker.backgroundTaskCount(id), 0)
+  )
 }

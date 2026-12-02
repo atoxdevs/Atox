@@ -201,6 +201,8 @@ export interface AtoxApi {
     onWaitingChange(
       listener: (chatId: string, waitingFor: UserRequestKind | null) => void
     ): () => void
+    /** Сколько фоновых задач идёт у агента какого-либо чата; `0` — ни одной. */
+    onBackgroundTasksChange(listener: (chatId: string, count: number) => void): () => void
   }
   /** Терминал проекта в панели справа от чатов: оболочка в папке проекта. */
   terminals: {
