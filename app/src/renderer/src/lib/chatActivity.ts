@@ -103,6 +103,11 @@ export class ChatActivityTracker {
     }
   }
 
+  /** О чате уже приходили события: сводка, запрошенная раньше, могла устареть. */
+  isTracked(chatId: string): boolean {
+    return this.chats.has(chatId)
+  }
+
   /** Агент чата начал или закончил ход. */
   reportRunning(chatId: string, running: boolean): void {
     const state = this.state(chatId)

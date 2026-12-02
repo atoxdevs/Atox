@@ -20,7 +20,8 @@
     "package": "npm run build:vendor && electron-vite build && electron-builder",
     "package:dev": "ATOX_DEV_BUILD=1 npm run build && electron-builder --dir --publish never",
     "release:manifest": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/release-manifest.ts",
-    "build:vendor": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/build-canvas-vendor.ts"
+    "build:vendor": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/build-canvas-vendor.ts",
+    "check:recovery": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-recovery.ts"
   },
   "dependencies": {
     "esbuild": "^0.25.12",

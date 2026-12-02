@@ -143,7 +143,7 @@ export function workingLabel(items: readonly TimelineItem[], seed: string): stri
         return 'Waiting for the network'
       }
       if (last.status === 'retrying') {
-        return 'Reconnecting'
+        return last.cause === 'restart' ? 'Resuming' : 'Reconnecting'
       }
       break
   }

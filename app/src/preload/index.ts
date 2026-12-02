@@ -189,6 +189,8 @@ const api: AtoxApi = {
     answerRequest: (chatId, itemId, answer) =>
       ipcRenderer.invoke(IpcChannel.ConversationsAnswerRequest, chatId, itemId, answer),
     signIn: (chatId) => ipcRenderer.invoke(IpcChannel.ConversationsSignIn, chatId),
+    retryTurn: (chatId, itemId) =>
+      ipcRenderer.invoke(IpcChannel.ConversationsRetryTurn, chatId, itemId),
     onEvent: conversationEvents.onEvent,
     onAnyEvent: conversationEvents.onAnyEvent,
     onRunningChange: conversationEvents.onRunningChange,

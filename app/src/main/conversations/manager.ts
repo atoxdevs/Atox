@@ -19,6 +19,7 @@ import {
   type ConversationSummary,
   type ContextReport,
   type PlanLimit,
+  type ReconnectCause,
   type ReconnectStatus,
   type RequestAnswer,
   type StreamedField,
@@ -39,11 +40,16 @@ import { limitsKey } from '../../shared/accounts'
 import { errorMessage } from './display'
 import { forkNote, handoffMessage, withForkNote, type ForkOrigin } from './handoff'
 import { PromiseCache } from './promiseCache'
+import type { InFlightStore, InFlightTurn } from './inFlight'
 import {
   CONTINUE_PROMPT,
   NETWORK_CHECK_INTERVAL_MS,
-  RECOVERY_DELAYS_MS,
-  isTransientError
+  RECOVERY_ATTEMPTS,
+  RECOVERY_BUDGET_MS,
+  RESTART_CONTINUE_PROMPT,
+  isTransientError,
+  recoveryDelay,
+  restartResendPrompt
 } from './recovery'
 import { settleItem, type QueuedMessage, type TranscriptStore } from './transcripts'
 import type { AgentDriver, AgentLaunch, AgentSession } from './types'
@@ -91,16 +97,33 @@ interface PendingDelta {
   delta: string
 }
 
-/** Ход, который оборвался — пропала сеть или упал агент, — и который Atox продолжает сам. */
+/**
+ * Ход, который оборвался — пропала сеть, упал агент или Atox перезапустился, — и который Atox
+ * продолжает сам.
+ */
 interface Recovery {
   turn: QueuedMessage
-  /** Сколько попыток продолжить ход уже начато. */
+  cause: ReconnectCause
+  /** Сколько попыток продолжить ход уже начато, пока сеть была. */
   attempts: number
+  /** Сколько ждали между этими попытками: больше `RECOVERY_BUDGET_MS` — сдаёмся. */
+  spentMs: number
   /** Строка о переподключении в ленте и что в ней сейчас. */
   itemId: string
   status: ReconnectStatus
-  /** Пауза перед следующей попыткой или проверка, вернулась ли сеть. */
+  /** Пауза перед следующей попыткой или до следующей проверки, вернулась ли сеть. */
   timer: ReturnType<typeof setTimeout> | null
+  /** Сейчас проверяется, есть ли сеть: попытка ещё не начата. */
+  probing: boolean
+}
+
+/** Ход, который так и не удалось продолжить: кнопка «Retry» в его строке начнёт снова. */
+interface FailedTurn {
+  turn: QueuedMessage
+  cause: ReconnectCause
+  delivered: boolean
+  answered: boolean
+  itemId: string
 }
 
 interface Conversation {
@@ -158,6 +181,10 @@ interface Conversation {
    * просьбой продолжить, а не этим сообщением ещё раз.
    */
   turnAnswered: boolean
+  /** Текущее сообщение уже уходило агенту — хотя бы в одной из попыток хода. */
+  turnDelivered: boolean
+  /** Последний ход, который не удалось продолжить после обрыва. */
+  failedTurn: FailedTurn | null
   /** Ошибки сети в текущей попытке хода: их покажут, только если ход не удастся продолжить. */
   networkErrors: TimelineItem[]
   /** В текущей попытке хода была ошибка, которую повтор не исправит, — например, нет входа. */
@@ -181,6 +208,8 @@ export interface ConversationServices {
   /** Дополнительные аккаунты агентов: чат может работать под одним из них. */
   accounts: Pick<AccountService, 'has' | 'environmentFor'>
   transcripts: TranscriptStore
+  /** Какие чаты посреди работы: после перезапуска Atox они продолжат её сами. */
+  inFlight: InFlightStore
   /** Окружение процесса агента; с `chatId` — с переменными для команды `atox` этого чата. */
   environment(chatId?: string): Promise<Record<string, string>>
   onEvent(event: ConversationEvent): void
@@ -195,7 +224,7 @@ export interface ConversationServices {
   /** Агент только что сменил аккаунт: обновлённые лимиты нужно показать сразу. */
   onAccountChanged(agent: AgentId): void
   /** Есть ли сеть: оборвавшийся ход продолжают, только когда она вернётся. */
-  isOnline(): boolean
+  isOnline(): Promise<boolean>
   /** Списки моделей и команд агента устарели: окну нужно спросить их заново. */
   onAgentListsStale(agent: AgentId): void
 }
@@ -227,8 +256,74 @@ export class ConversationManager {
   private lastSeq = 0
   /** Чаты, заполненность контекста которых сейчас читается для кольца. */
   private readonly restoringContext = new Set<string>()
+  /**
+   * Чаты, которые работали, когда Atox закрылся в прошлый раз. Работа продолжается, как только
+   * разговор загружен, — раньше, чем кто-нибудь успеет отправить в чат новое сообщение.
+   */
+  private readonly pendingResumes: Map<string, InFlightTurn>
+  /** Процессы агентов, пережившие прошлый Atox, остановлены: продолжать ходы можно. */
+  private readonly leftoversStopped: Promise<void>
 
-  constructor(private readonly services: ConversationServices) {}
+  constructor(private readonly services: ConversationServices) {
+    this.pendingResumes = new Map(services.inFlight.entries())
+    this.leftoversStopped = services.inFlight.stopLeftovers()
+  }
+
+  /**
+   * Продолжает работу, которую прервал прошлый выход из Atox, сбой или выключение компьютера:
+   * агент получает просьбу продолжить (или само сообщение, если он его ещё не видел), а за ней
+   * — очередь.
+   */
+  async resumeInterrupted(): Promise<void> {
+    for (const chatId of [...this.pendingResumes.keys()]) {
+      if (this.closing) {
+        return
+      }
+      if (!this.services.store.findChat(chatId)) {
+        this.pendingResumes.delete(chatId)
+        this.services.inFlight.delete(chatId)
+        continue
+      }
+      await this.conversation(chatId).catch((error) =>
+        console.error('Failed to resume an interrupted chat', error)
+      )
+    }
+  }
+
+  /**
+   * Компьютер проснулся или сеть вернулась: ходы, которые ждут повтора, пробуют сразу, и сон не
+   * засчитывается в отведённое на попытки время.
+   */
+  wake(): void {
+    for (const [chatId, conversation] of this.loaded) {
+      const recovery = conversation.recovery
+      if (!recovery?.timer) {
+        continue
+      }
+      clearTimeout(recovery.timer)
+      recovery.timer = null
+      recovery.attempts = 0
+      recovery.spentMs = 0
+      void this.attemptRecovery(chatId, conversation, recovery)
+    }
+  }
+
+  /** Кнопка «Retry» под ходом, который не удалось продолжить после обрыва. */
+  async retryTurn(chatId: string, itemId: string): Promise<void> {
+    const conversation = await this.conversation(chatId)
+    const failed = conversation.failedTurn
+    if (
+      !failed ||
+      failed.itemId !== itemId ||
+      conversation.turn ||
+      conversation.unprompted ||
+      conversation.disposed
+    ) {
+      return
+    }
+    conversation.failedTurn = null
+    this.reopenTurn(chatId, conversation, failed.turn, failed)
+  }
 
   async snapshot(chatId: string): Promise<ConversationSnapshot> {
     return (await this.conversation(chatId)).snapshot
@@ -337,7 +432,8 @@ export class ConversationManager {
     conversation.interruptedTurn = turn
     // Оборвавшийся ход ждёт сети или следующей попытки: агент ничего не делает, и ход
     // просто заканчивается.
-    if (conversation.recovery?.turn === turn && conversation.recovery.timer) {
+    const recovery = conversation.recovery
+    if (recovery?.turn === turn && (recovery.timer || recovery.probing)) {
       this.finishTurn(chatId, conversation)
       return
     }
@@ -609,6 +705,8 @@ export class ConversationManager {
    * из памяти. Когда чат откроют снова, разговор загрузится из файла.
    */
   async close(chatId: string): Promise<void> {
+    // Чат убрали в архив посреди работы: это остановка, а не обрыв, — продолжать её незачем.
+    this.forgetInFlight(chatId)
     const conversation = await this.conversations.get(chatId)?.catch(() => null)
     if (conversation && this.loaded.get(chatId) === conversation) {
       this.flushStream(chatId, conversation)
@@ -674,6 +772,7 @@ export class ConversationManager {
 
   /** Чат удалён: агент останавливается, лента стирается. */
   async remove(chatId: string): Promise<void> {
+    this.forgetInFlight(chatId)
     const conversation = await this.conversations.get(chatId)?.catch(() => null)
     this.conversations.delete(chatId)
     this.loaded.delete(chatId)
@@ -688,6 +787,8 @@ export class ConversationManager {
 
   closeAll(): void {
     this.closing = true
+    // Работа, которую сейчас остановит выход, продолжится после следующего запуска.
+    this.services.inFlight.freeze()
     for (const [chatId, conversation] of this.loaded) {
       this.flushStream(chatId, conversation)
       this.dispose(conversation)
@@ -708,7 +809,9 @@ export class ConversationManager {
         this.persist(chatId, conversation, { immediately: true })
       }
     }
-    return this.services.transcripts.flush()
+    return Promise.all([this.services.transcripts.flush(), this.services.inFlight.flush()]).then(
+      () => undefined
+    )
   }
 
   /**
@@ -829,6 +932,7 @@ export class ConversationManager {
     conversation.interruptedTurn = null
     this.clearInterruptTimer(conversation)
     this.dropRecovery(conversation)
+    conversation.failedTurn = null
     conversation.session?.close()
     conversation.session = null
     conversation.sessionId = null
@@ -842,6 +946,7 @@ export class ConversationManager {
     conversation.pendingTokens = null
     this.emit(chatId, conversation, { type: 'reset' })
     this.updateRunning(chatId, conversation)
+    this.trackInFlight(chatId, conversation)
     this.persist(chatId, conversation, { immediately: true })
   }
 
@@ -859,9 +964,10 @@ export class ConversationManager {
       if (!this.services.store.findChat(chatId)) {
         return Promise.reject(new Error(`Chat ${chatId} not found`))
       }
-      conversation = this.services.transcripts
-        .load(chatId)
-        .then(({ items, queue, sessionId, sessionAgent, lastAgent, usage, forkedFrom }) => {
+      // Чат, который продолжит прерванный ход, ждёт, пока остановятся агенты прошлого запуска.
+      const ready = this.pendingResumes.has(chatId) ? this.leftoversStopped : undefined
+      conversation = Promise.all([this.services.transcripts.load(chatId), ready])
+        .then(([{ items, queue, sessionId, sessionAgent, lastAgent, usage, forkedFrom }]) => {
           const loaded: Conversation = {
             snapshot: {
               items,
@@ -886,6 +992,8 @@ export class ConversationManager {
             unprompted: false,
             interruptedTurn: null,
             turnAnswered: false,
+            turnDelivered: false,
+            failedTurn: null,
             networkErrors: [],
             turnFailed: false,
             recovery: null,
@@ -896,6 +1004,11 @@ export class ConversationManager {
             interruptTimer: null
           }
           this.loaded.set(chatId, loaded)
+          const interrupted = this.pendingResumes.get(chatId)
+          if (interrupted) {
+            this.pendingResumes.delete(chatId)
+            this.resumeAfterRestart(chatId, loaded, interrupted)
+          }
           return loaded
         })
       this.conversations.set(chatId, conversation)
@@ -926,6 +1039,8 @@ export class ConversationManager {
     }
     conversation.lastAgent = next.agent
     conversation.turnAnswered = false
+    conversation.turnDelivered = false
+    conversation.failedTurn = null
     next.item = { ...next.item, createdAt: Date.now() }
     this.emit(chatId, conversation, { type: 'item', item: next.item })
     this.runTurn(chatId, conversation, next)
@@ -939,13 +1054,14 @@ export class ConversationManager {
     chatId: string,
     conversation: Conversation,
     next: QueuedMessage,
-    text?: string
+    { text, images = [] }: { text?: string; images?: readonly string[] } = {}
   ): void {
     conversation.turn = next
     conversation.networkErrors = []
     conversation.turnFailed = false
     this.emit(chatId, conversation, { type: 'tokens', turnTokens: 0 })
     this.updateRunning(chatId, conversation)
+    this.trackInFlight(chatId, conversation)
     this.ensureSession(chatId, conversation, next.agent)
       .then((session) => {
         // Пока агент запускался, разговор начали заново (`/clear`): сообщения больше нет, а
@@ -962,10 +1078,12 @@ export class ConversationManager {
           return
         }
         if (text) {
-          session.send(text, [])
+          session.send(text, images)
         } else {
           session.send(this.messageForAgent(conversation, next), next.images)
         }
+        conversation.turnDelivered = true
+        this.trackInFlight(chatId, conversation)
       })
       .catch((error) => {
         // Ошибка запуска относится к сообщению, которого уже нет: показывать её незачем.
@@ -1039,6 +1157,7 @@ export class ConversationManager {
       this.settleTurn(chatId, conversation, items.slice(index + 1))
       this.emit(chatId, conversation, { type: 'item', item: finishedTurn(item, stopped) })
     }
+    this.trackInFlight(chatId, conversation)
     this.persist(chatId, conversation, { immediately: true })
     this.restartIfIdle(conversation)
     this.pump(chatId, conversation)
@@ -1059,6 +1178,7 @@ export class ConversationManager {
     }
     conversation.unprompted = true
     this.updateRunning(chatId, conversation)
+    this.trackInFlight(chatId, conversation)
   }
 
   /**
@@ -1097,6 +1217,7 @@ export class ConversationManager {
     }
     conversation.unprompted = false
     this.settleLastTurn(chatId, conversation, stopped)
+    this.trackInFlight(chatId, conversation)
     this.persist(chatId, conversation, { immediately: true })
     this.updateRunning(chatId, conversation)
     this.restartIfIdle(conversation)
@@ -1273,14 +1394,14 @@ export class ConversationManager {
             return
           }
           if (WORK_KINDS.has(item.kind)) {
-            this.noteAnswer(conversation, session)
+            this.noteAnswer(chatId, conversation, session)
             this.noteActivity(chatId, conversation, session)
           }
           this.emit(chatId, conversation, { type: 'item', item })
         },
         delta: (itemId, field, delta) => {
           if (!abandoned) {
-            this.noteAnswer(conversation, session)
+            this.noteAnswer(chatId, conversation, session)
             this.noteActivity(chatId, conversation, session)
             this.emit(chatId, conversation, {
               type: 'delta',
@@ -1373,10 +1494,24 @@ export class ConversationManager {
     return session
   }
 
-  /** Агент отвечает на текущее сообщение: значит, оно до него дошло. */
-  private noteAnswer(conversation: Conversation, session: AgentSession): void {
-    if (conversation.turn && conversation.session === session) {
+  /**
+   * Агент отвечает на текущее сообщение: значит, оно до него дошло. Если ход продолжали после
+   * обрыва, попытка удалась — строка о переподключении говорит об этом сразу, а следующий обрыв
+   * начнёт отсчёт попыток заново.
+   */
+  private noteAnswer(chatId: string, conversation: Conversation, session: AgentSession): void {
+    const { turn } = conversation
+    if (!turn || conversation.session !== session) {
+      return
+    }
+    if (!conversation.turnAnswered) {
       conversation.turnAnswered = true
+      this.trackInFlight(chatId, conversation)
+    }
+    const recovery = conversation.recovery
+    if (recovery?.turn === turn && !recovery.timer && !recovery.probing) {
+      conversation.recovery = null
+      this.showReconnect(chatId, conversation, recovery, 'recovered')
     }
   }
 
@@ -1420,27 +1555,31 @@ export class ConversationManager {
       return false
     }
     const current = conversation.recovery?.turn === turn ? conversation.recovery : null
-    const recoverable =
-      !conversation.disposed &&
-      !this.closing &&
-      conversation.interruptedTurn !== turn &&
-      !conversation.turnFailed
-    if (!recoverable || (current?.attempts ?? 0) >= RECOVERY_DELAYS_MS.length) {
+    // Выход из Atox или остановка: ход не оборвался, а закончился — его покажет `finishTurn`.
+    if (conversation.disposed || this.closing || conversation.interruptedTurn === turn) {
+      return false
+    }
+    // Ошибка, которую повтор не исправит (её уже видно), или время на попытки кончилось.
+    const exhausted = (current?.spentMs ?? 0) >= RECOVERY_BUDGET_MS
+    if (conversation.turnFailed || exhausted) {
       if (current) {
-        this.showReconnect(chatId, conversation, current, 'failed')
+        if (exhausted) {
+          conversation.failedTurn = {
+            turn,
+            cause: current.cause,
+            delivered: conversation.turnDelivered,
+            answered: conversation.turnAnswered,
+            itemId: current.itemId
+          }
+        }
+        this.showReconnect(chatId, conversation, current, 'failed', { retryable: exhausted })
       }
       for (const item of networkErrors) {
         this.emit(chatId, conversation, { type: 'item', item })
       }
       return false
     }
-    const recovery = current ?? {
-      turn,
-      attempts: 0,
-      itemId: randomUUID(),
-      status: 'retrying',
-      timer: null
-    }
+    const recovery = current ?? newRecovery(turn, 'connection')
     conversation.recovery = recovery
     // Что оборвалось вместе с ходом — команды, сжатие, — уже не закончится.
     const { items } = conversation.snapshot
@@ -1448,38 +1587,163 @@ export class ConversationManager {
     if (index >= 0) {
       this.settleTurn(chatId, conversation, items.slice(index + 1))
     }
-    const delay = RECOVERY_DELAYS_MS[recovery.attempts]!
+    const delay = recoveryDelay(recovery.attempts)
     recovery.attempts++
+    recovery.spentMs += delay
     this.showReconnect(chatId, conversation, recovery, 'retrying')
-    recovery.timer = setTimeout(() => this.retryTurn(chatId, conversation, recovery), delay)
+    recovery.timer = setTimeout(() => void this.attemptRecovery(chatId, conversation, recovery), delay)
     return true
   }
 
-  /** Следующая попытка продолжить ход — как только есть сеть. */
-  private retryTurn(chatId: string, conversation: Conversation, recovery: Recovery): void {
+  /**
+   * Следующая попытка продолжить ход — как только есть сеть. Без сети попытки не тратятся:
+   * ход ждёт её сколько угодно.
+   */
+  private async attemptRecovery(
+    chatId: string,
+    conversation: Conversation,
+    recovery: Recovery
+  ): Promise<void> {
     recovery.timer = null
     const { turn } = recovery
-    if (
-      conversation.recovery !== recovery ||
-      conversation.turn !== turn ||
-      conversation.disposed ||
-      this.closing
-    ) {
+    const current = () =>
+      conversation.recovery === recovery &&
+      conversation.turn === turn &&
+      !conversation.disposed &&
+      !this.closing
+    if (!current() || recovery.probing) {
       return
     }
-    if (!this.services.isOnline()) {
-      this.showReconnect(chatId, conversation, recovery, 'offline')
+    recovery.probing = true
+    const online = await this.services.isOnline().catch(() => true)
+    recovery.probing = false
+    if (!current()) {
+      return
+    }
+    if (!online) {
+      if (recovery.status !== 'offline') {
+        this.showReconnect(chatId, conversation, recovery, 'offline')
+      }
       recovery.timer = setTimeout(
-        () => this.retryTurn(chatId, conversation, recovery),
+        () => void this.attemptRecovery(chatId, conversation, recovery),
         NETWORK_CHECK_INTERVAL_MS
       )
       return
     }
     this.showReconnect(chatId, conversation, recovery, 'retrying')
-    // Агент уже отвечал — сообщение у него в разговоре: просим продолжить. Не успел —
-    // отправляем само сообщение.
-    const text = conversation.turnAnswered ? CONTINUE_PROMPT : undefined
-    this.runTurn(chatId, conversation, turn, text)
+    this.runTurn(chatId, conversation, turn, this.recoveryMessage(conversation, recovery))
+  }
+
+  /**
+   * Что отправить агенту, продолжая ход. Агент уже отвечал — сообщение у него в разговоре:
+   * просим продолжить. Не успел — отправляем само сообщение; если оно уже уходило ему перед
+   * перезапуском Atox, — с пояснением, чтобы агент не взялся за него дважды.
+   */
+  private recoveryMessage(
+    conversation: Conversation,
+    recovery: Recovery
+  ): { text?: string; images?: readonly string[] } {
+    const restarted = recovery.cause === 'restart'
+    // Без сохранённого разговора агент ничего не помнит: продолжать ему нечего.
+    const remembers = conversation.sessionId !== null || conversation.handoffFrom !== null
+    if (conversation.turnAnswered && remembers) {
+      return { text: restarted ? RESTART_CONTINUE_PROMPT : CONTINUE_PROMPT }
+    }
+    // Команду агента (`/compact`) пояснение сломало бы: она уходит как есть.
+    const command = recovery.turn.text.trimStart().startsWith('/')
+    if (restarted && conversation.turnDelivered && conversation.sessionId !== null && !command) {
+      return { text: restartResendPrompt(recovery.turn.text), images: recovery.turn.images }
+    }
+    return {}
+  }
+
+  /**
+   * Снова начинает ход, который оборвался раньше: после перезапуска Atox или по кнопке «Retry».
+   * Сообщение остаётся на своём месте в ленте, а агент получает просьбу продолжить.
+   */
+  private reopenTurn(
+    chatId: string,
+    conversation: Conversation,
+    turn: QueuedMessage,
+    {
+      cause,
+      delivered,
+      answered,
+      itemId
+    }: { cause: ReconnectCause; delivered: boolean; answered: boolean; itemId?: string }
+  ): void {
+    const { finishedAt: _finished, stopped: _stopped, stoppedAtFork: _fork, ...open } = turn.item
+    const reopened: QueuedMessage = { ...turn, item: open }
+    conversation.queuePaused = false
+    conversation.lastAgent = reopened.agent
+    conversation.turn = reopened
+    conversation.turnAnswered = answered
+    conversation.turnDelivered = delivered
+    conversation.networkErrors = []
+    conversation.turnFailed = false
+    this.emit(chatId, conversation, { type: 'item', item: open })
+    const recovery = newRecovery(reopened, cause, itemId)
+    conversation.recovery = recovery
+    this.showReconnect(chatId, conversation, recovery, 'retrying')
+    this.emitQueue(chatId, conversation)
+    this.updateRunning(chatId, conversation)
+    this.trackInFlight(chatId, conversation)
+    this.persist(chatId, conversation, { immediately: true })
+    void this.attemptRecovery(chatId, conversation, recovery)
+  }
+
+  /**
+   * Чат работал, когда Atox закрылся: ход открывается снова и продолжается сам, а очередь
+   * уходит агенту следом.
+   */
+  private resumeAfterRestart(chatId: string, conversation: Conversation, entry: InFlightTurn): void {
+    const { items } = conversation.snapshot
+    let turn: QueuedMessage
+    let { delivered, answered } = entry
+    if (entry.turn) {
+      const id = entry.turn.item.id
+      // Сообщение могло остаться в сохранённой очереди: ход взял его, а лента не успела записаться.
+      conversation.queue = conversation.queue.filter(({ item }) => item.id !== id)
+      const shown = items.findLast((item) => item.id === id)
+      turn = shown?.kind === 'user' ? { ...entry.turn, item: shown } : entry.turn
+    } else {
+      // Агент работал сам: работа относится к последнему сообщению, и её просят продолжить.
+      const last = items.findLast((item) => item.kind === 'user')
+      if (last?.kind !== 'user') {
+        this.services.inFlight.delete(chatId)
+        return
+      }
+      turn = { item: last, text: last.text, images: [], agent: last.agent }
+      delivered = true
+      answered = true
+    }
+    this.reopenTurn(chatId, conversation, turn, { cause: 'restart', delivered, answered })
+  }
+
+  /** Записывает, посреди работы ли чат, — чтобы продолжить её после перезапуска Atox. */
+  private trackInFlight(chatId: string, conversation: Conversation): void {
+    if (this.closing || conversation.disposed || this.loaded.get(chatId) !== conversation) {
+      return
+    }
+    const { turn } = conversation
+    if (turn) {
+      this.services.inFlight.set(chatId, {
+        turn,
+        delivered: conversation.turnDelivered,
+        answered: conversation.turnAnswered
+      })
+    } else if (conversation.unprompted) {
+      this.services.inFlight.set(chatId, { delivered: true, answered: true })
+    } else {
+      this.services.inFlight.delete(chatId)
+    }
+  }
+
+  private forgetInFlight(chatId: string): void {
+    this.pendingResumes.delete(chatId)
+    if (!this.closing) {
+      this.services.inFlight.delete(chatId)
+    }
   }
 
   /** Строка о переподключении в ленте — одна на ход, обновляется на месте. */
@@ -1487,7 +1751,8 @@ export class ConversationManager {
     chatId: string,
     conversation: Conversation,
     recovery: Recovery,
-    status: ReconnectStatus
+    status: ReconnectStatus,
+    { retryable = false }: { retryable?: boolean } = {}
   ): void {
     recovery.status = status
     this.emit(chatId, conversation, {
@@ -1497,7 +1762,9 @@ export class ConversationManager {
         id: recovery.itemId,
         status,
         attempt: recovery.attempts,
-        attempts: RECOVERY_DELAYS_MS.length
+        attempts: RECOVERY_ATTEMPTS,
+        ...(recovery.cause === 'restart' && { cause: recovery.cause }),
+        ...(retryable && { retryable })
       }
     })
   }
@@ -1725,8 +1992,9 @@ export class ConversationManager {
       type: 'queue',
       queued: conversation.queue.map(({ item }) => item)
     })
-    // Очередь сохраняется вместе с лентой: выход из Atox не должен терять сообщения.
-    this.persist(chatId, conversation)
+    // Очередь сохраняется вместе с лентой и сразу: даже жёсткое завершение Atox не должно
+    // терять сообщения.
+    this.persist(chatId, conversation, { immediately: true })
   }
 
   private updateRunning(chatId: string, conversation: Conversation): void {
@@ -1768,6 +2036,19 @@ export class ConversationManager {
     } else {
       conversation.persistTimer = setTimeout(save, PERSIST_DELAY_MS)
     }
+  }
+}
+
+function newRecovery(turn: QueuedMessage, cause: ReconnectCause, itemId?: string): Recovery {
+  return {
+    turn,
+    cause,
+    attempts: 0,
+    spentMs: 0,
+    itemId: itemId ?? randomUUID(),
+    status: 'retrying',
+    timer: null,
+    probing: false
   }
 }
 

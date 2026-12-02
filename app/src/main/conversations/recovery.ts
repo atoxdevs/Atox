@@ -1,8 +1,29 @@
+/** Пауза перед первой попыткой продолжить оборвавшийся ход; дальше она удваивается. */
+const FIRST_RETRY_DELAY_MS = 2_000
+
+/** Дольше этого между попытками не ждут: сервер может вернуться в любую минуту. */
+const MAX_RETRY_DELAY_MS = 60_000
+
 /**
- * Через сколько пробовать продолжить оборвавшийся ход — по попытке на задержку. Сеть обычно
- * возвращается за секунды, а упавший процесс агента перезапускается сразу.
+ * Сколько всего ждать между попытками, пока сеть есть, а ход всё равно не продолжается
+ * (сервер перегружен, процесс агента падает). Время без сети сюда не входит: его ждут сколько
+ * угодно — ход продолжится, как только сеть вернётся.
  */
-export const RECOVERY_DELAYS_MS: readonly number[] = [2_000, 5_000, 15_000]
+export const RECOVERY_BUDGET_MS = 10 * 60_000
+
+/** Пауза перед попыткой `attempt` (с нуля): 2 с, 4 с, 8 с… но не больше минуты. */
+export function recoveryDelay(attempt: number): number {
+  return Math.min(FIRST_RETRY_DELAY_MS * 2 ** attempt, MAX_RETRY_DELAY_MS)
+}
+
+/** Сколько попыток укладывается в `RECOVERY_BUDGET_MS`: столько их показывают в ленте. */
+export const RECOVERY_ATTEMPTS = (() => {
+  let attempts = 0
+  for (let spent = 0; spent < RECOVERY_BUDGET_MS; attempts++) {
+    spent += recoveryDelay(attempts)
+  }
+  return attempts
+})()
 
 /** Как часто проверять, вернулась ли сеть, пока её нет. */
 export const NETWORK_CHECK_INTERVAL_MS = 3_000
@@ -15,18 +36,52 @@ export const CONTINUE_PROMPT =
   'The connection dropped in the middle of your previous reply, so it was cut off. ' +
   'Continue from where you stopped. Do not redo steps that already finished.'
 
-/** Обрыв связи, перегруженный сервер или упавший процесс агента: повтор может помочь. */
-const TRANSIENT_ERROR =
-  /network|connection|socket|ECONN\w*|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EPIPE|timed out|timeout|fetch failed|stream disconnected|error sending request|overloaded|server error|service unavailable|bad gateway|gateway timeout|\b50[0234]\b|\b529\b|process exited|exited with code|terminated|SIGKILL|SIGTERM/i
+/** То же после перезапуска Atox: агента остановили вместе с приложением. */
+export const RESTART_CONTINUE_PROMPT =
+  'Atox was restarted in the middle of your previous reply, so it was cut off. ' +
+  'Continue from where you stopped. Do not redo steps that already finished.'
 
 /**
- * Ошибки, которые повтор не исправит: нет входа, кончились лимиты или деньги, запрос
- * неверный. Проверяются первыми — «rate limit» тоже бывает с кодом 5xx в тексте.
+ * Сообщение ушло агенту, но Atox перезапустился раньше, чем агент начал отвечать: дошло оно
+ * или нет, неизвестно. Агент получает его ещё раз с пояснением и сам видит, было ли оно выше.
+ */
+export function restartResendPrompt(message: string): string {
+  return (
+    'Atox was restarted right after sending you the message below, before you replied. ' +
+    'If the same message is already in this conversation, it is that one: work on it once, ' +
+    'do not treat this as a second request.\n\n' +
+    message
+  )
+}
+
+/** Обрыв связи, перегруженный сервер или упавший процесс агента: повтор может помочь. */
+const TRANSIENT_ERROR =
+  /network|connection|socket|ECONN\w*|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE|timed out|timeout|fetch failed|stream disconnected|error sending request|overloaded|server error|service unavailable|bad gateway|gateway timeout|\b50[0234]\b|\b529\b|process exited|exited with code|terminated|SIGKILL|SIGTERM/i
+
+/**
+ * Явные признаки обрыва сети: с ними ошибка временная, даже если в тексте попалось
+ * «not found» или «invalid» — например, «getaddrinfo ENOTFOUND: host not found».
+ */
+const NETWORK_FAILURE =
+  /ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ENETDOWN|EPIPE|socket hang up|fetch failed|network (?:error|is unreachable|request failed)|connection (?:error|reset|refused|closed|lost|timed out)|stream disconnected|error sending request|overloaded|service unavailable|bad gateway|gateway timeout|\b50[234]\b|\b529\b/i
+
+/**
+ * Ошибки, которые повтор не исправит: нет входа, кончились лимиты или деньги. Они побеждают
+ * всегда — «rate limit» тоже бывает с кодом 5xx в тексте.
  */
 const PERMANENT_ERROR =
-  /log ?in|sign(?:ed)? ?in|auth|api key|unauthori[sz]ed|forbidden|\b40[0134]\b|\b429\b|quota|usage limit|rate.?limit|billing|credit|payment|subscription|insufficient|not found|invalid/i
+  /log ?in|sign(?:ed)? ?in|\bauth(?:entication|ori[sz]ation|_error)?\b|oauth|api.?key|unauthori[sz]ed|forbidden|\b40[13]\b|\b429\b|quota|usage limit|rate.?limit|billing|credit balance|payment|subscription|insufficient/i
+
+/**
+ * Признаки неверного запроса. Сами по себе тоже не лечатся повтором, но слишком общие: если в
+ * том же тексте явный обрыв сети, решает он.
+ */
+const INVALID_REQUEST = /not found|invalid|\b40[04]\b/i
 
 /** Ошибка хода, после которой его стоит продолжить самим, а не показывать пользователю. */
 export function isTransientError(message: string): boolean {
-  return TRANSIENT_ERROR.test(message) && !PERMANENT_ERROR.test(message)
+  if (!TRANSIENT_ERROR.test(message) || PERMANENT_ERROR.test(message)) {
+    return false
+  }
+  return !INVALID_REQUEST.test(message) || NETWORK_FAILURE.test(message)
 }
