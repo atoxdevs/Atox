@@ -26,7 +26,7 @@ import { findAgent } from '../../../shared/agents'
 import type { Chat } from '../../../shared/models'
 import { isCommandClick } from '../../../shared/shortcuts'
 import { useCanvasNavigation, useChatCanvases } from '../hooks/CanvasesContext'
-import { useChatActivity } from '../hooks/ChatActivityContext'
+import { useBackgroundTaskCount, useChatActivity } from '../hooks/ChatActivityContext'
 import { useProjectActions } from '../hooks/ProjectsContext'
 import { chatPullRequests } from '../lib/chatPullRequests'
 import { PULL_REQUEST_LOOK } from '../lib/githubStates'
@@ -382,7 +382,9 @@ function ChatActivityStatus({
   chatId: string
   workerChatIds?: readonly string[]
 }) {
-  return <ChatStatus status={useChatActivity(chatId, workerChatIds)} />
+  const status = useChatActivity(chatId, workerChatIds)
+  const backgroundTasks = useBackgroundTaskCount(chatId, workerChatIds)
+  return <ChatStatus status={status} backgroundTasks={backgroundTasks} />
 }
 
 /**
@@ -391,5 +393,10 @@ function ChatActivityStatus({
  */
 function NestedChatIndicator({ chatId, children }: { chatId: string; children: ReactNode }) {
   const status = useChatActivity(chatId)
-  return status === 'idle' ? children : <ChatStatus status={status} />
+  const backgroundTasks = useBackgroundTaskCount(chatId)
+  return status === 'idle' ? (
+    children
+  ) : (
+    <ChatStatus status={status} backgroundTasks={backgroundTasks} />
+  )
 }

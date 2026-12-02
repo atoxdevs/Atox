@@ -29,7 +29,7 @@ import {
   type BoardIssue,
   type ReviewStep
 } from '../../../shared/board'
-import { useChatActivity } from '../hooks/ChatActivityContext'
+import { useBackgroundTaskCount, useChatActivity } from '../hooks/ChatActivityContext'
 import { useSettings } from '../hooks/SettingsContext'
 import { useBoard } from '../hooks/useBoard'
 import { ASSIGNEE_LABELS, matchesAssignee, type AssigneeFilter } from '../lib/assignee'
@@ -564,17 +564,20 @@ function CardFooter({ issue, onQueue }: { issue: BoardIssue; onQueue?(): void })
 
 function AgentStatus({ chatId, column }: { chatId: string; column: BoardColumn }) {
   const status = useChatActivity(chatId)
+  const backgroundTasks = useBackgroundTaskCount(chatId)
   const label =
     status === 'waiting'
       ? 'Agent needs you'
       : status === 'working'
         ? 'Agent working'
-        : column === 'review'
+        : status === 'background'
+          ? 'Agent working in the background'
+          : column === 'review'
           ? 'Ready for review'
           : 'Agent stopped'
   return (
     <div className="board-card__footer">
-      <ChatStatus status={status} />
+      <ChatStatus status={status} backgroundTasks={backgroundTasks} />
       <span className="board-card__status" data-waiting={status === 'waiting'}>
         {label}
       </span>
@@ -629,7 +632,9 @@ function ReviewStatus({
 }
 
 function ReviewAgentDot({ chatId }: { chatId: string }) {
-  return <ChatStatus status={useChatActivity(chatId)} />
+  const status = useChatActivity(chatId)
+  const backgroundTasks = useBackgroundTaskCount(chatId)
+  return <ChatStatus status={status} backgroundTasks={backgroundTasks} />
 }
 
 function describeSync(state: ReturnType<typeof useBoard>['state'], now: number): string {
