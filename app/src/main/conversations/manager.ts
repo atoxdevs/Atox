@@ -37,7 +37,7 @@ import type { ChatLocation, ProjectStore } from '../store'
 import type { TokenCounts } from '../../shared/tokenSpend'
 import { limitsKey } from '../../shared/accounts'
 import { errorMessage } from './display'
-import { handoffMessage } from './handoff'
+import { forkNote, handoffMessage, withForkNote, type ForkOrigin } from './handoff'
 import { PromiseCache } from './promiseCache'
 import {
   CONTINUE_PROMPT,
@@ -120,6 +120,13 @@ interface Conversation {
    * получит переписку прежнего агента — этого.
    */
   handoffFrom: AgentId | null
+  /**
+   * Чат ответвлён, и агент ещё не знает об этом: пояснение уйдёт с первым сообщением
+   * пользователя и останется, пока агент на него не ответит — попытка могла сорваться.
+   */
+  forkedFrom: ForkOrigin | null
+  /** Сообщение, с которым агенту ушло пояснение об ответвлении. */
+  forkNoteTurn: QueuedMessage | null
   /** Чат удалён или приложение закрывается: новых сессий для него не запускают. */
   disposed: boolean
   /** Модель или эффорт сменились: сессию нужно перезапустить, как только агент освободится. */
@@ -623,7 +630,9 @@ export class ConversationManager {
     const source = await this.conversation(sourceChatId)
     const location = this.findChat(sourceChatId)
     // Лента снимается до копирования разговора: агент не знает меньше, чем показано.
-    const items = source.snapshot.items.map((item) => settleItem(item, Date.now()))
+    const forkedAt = Date.now()
+    const midTurn = isMidTurn(source)
+    const items = forkedItems(source.snapshot.items, forkedAt, midTurn)
     let sessionId: string | null = null
     if (source.sessionId && source.sessionAgent) {
       try {
@@ -640,6 +649,12 @@ export class ConversationManager {
     }
     // Исходный чат могли удалить, пока агент копировал разговор.
     const forked = this.services.store.createForkChat(sourceChatId)
+    const talked = sessionId !== null || items.some(({ kind }) => kind === 'user')
+    // Не скопированный разговор агент получит пересказом — как при смене агента.
+    const replayFrom =
+      sessionId === null && items.some(({ kind }) => kind === 'user')
+        ? (source.sessionAgent ?? forked.chat.agent)
+        : undefined
     this.services.transcripts.save(forked.chat.id, {
       items,
       queue: [],
@@ -647,12 +662,13 @@ export class ConversationManager {
       sessionAgent: source.sessionAgent,
       lastAgent: source.lastAgent,
       // Копия разговора агента занимает столько же контекста; пересказ истории — заранее неизвестно.
-      ...(sessionId && source.snapshot.usage && { usage: source.snapshot.usage })
+      ...(sessionId && source.snapshot.usage && { usage: source.snapshot.usage }),
+      // Агент ответвления узнаёт о нём с первым сообщением; иначе оборванный ход он примет за
+      // сбой и начнёт выяснять, почему работа встала.
+      ...(talked && {
+        forkedFrom: { title: location.chat.title, midTurn, ...(replayFrom && { replayFrom }) }
+      })
     })
-    if (sessionId === null && items.some(({ kind }) => kind === 'user')) {
-      const conversation = await this.conversation(forked.chat.id)
-      conversation.handoffFrom = source.sessionAgent ?? forked.chat.agent
-    }
     return forked
   }
 
@@ -819,6 +835,8 @@ export class ConversationManager {
     conversation.sessionAgent = null
     conversation.lastAgent = null
     conversation.handoffFrom = null
+    conversation.forkedFrom = null
+    conversation.forkNoteTurn = null
     conversation.stale = false
     conversation.pendingDeltas.clear()
     conversation.pendingTokens = null
@@ -843,7 +861,7 @@ export class ConversationManager {
       }
       conversation = this.services.transcripts
         .load(chatId)
-        .then(({ items, queue, sessionId, sessionAgent, lastAgent, usage }) => {
+        .then(({ items, queue, sessionId, sessionAgent, lastAgent, usage, forkedFrom }) => {
           const loaded: Conversation = {
             snapshot: {
               items,
@@ -855,7 +873,10 @@ export class ConversationManager {
             sessionId,
             sessionAgent,
             lastAgent,
-            handoffFrom: null,
+            // Ответвление, которому не скопировали разговор, ещё не получило пересказа.
+            handoffFrom: (sessionId === null && forkedFrom?.replayFrom) || null,
+            forkedFrom: forkedFrom ?? null,
+            forkNoteTurn: null,
             disposed: false,
             stale: false,
             remoteControl: false,
@@ -965,18 +986,24 @@ export class ConversationManager {
 
   /**
    * Текст сообщения для агента; первое после смены агента или потери прежнего разговора
-   * несёт с собой переписку.
+   * несёт с собой переписку, первое в ответвлении — пояснение, что это ответвление.
    */
   private messageForAgent(conversation: Conversation, message: QueuedMessage): string {
+    // Команду агента (`/compact`) узнают по началу сообщения: пояснение дождётся следующего.
+    const origin = message.text.trimStart().startsWith('/') ? null : conversation.forkedFrom
+    if (origin) {
+      conversation.forkNoteTurn = message
+    }
     const previousAgent = conversation.handoffFrom
     if (!previousAgent) {
-      return message.text
+      return origin ? withForkNote(origin, message.text) : message.text
     }
     conversation.handoffFrom = null
     const { items } = conversation.snapshot
     const index = items.findIndex(({ id }) => id === message.item.id)
     const history = index < 0 ? items : items.slice(0, index)
-    return handoffMessage(previousAgent, message.agent, history, message.text)
+    const handoff = handoffMessage(previousAgent, message.agent, history, message.text)
+    return origin ? `${forkNote(origin)}\n\n${handoff}` : handoff
   }
 
   private finishTurn(chatId: string, conversation: Conversation): void {
@@ -986,6 +1013,13 @@ export class ConversationManager {
     }
     // Ход закончился потому, что его остановили, — а не сам.
     const stopped = conversation.interruptedTurn === turn
+    // Агент ответил на сообщение с пояснением об ответвлении: больше оно не нужно.
+    if (conversation.forkNoteTurn === turn) {
+      conversation.forkNoteTurn = null
+      if (conversation.turnAnswered) {
+        conversation.forkedFrom = null
+      }
+    }
     conversation.turn = null
     conversation.interruptedTurn = null
     this.clearInterruptTimer(conversation)
@@ -1724,7 +1758,8 @@ export class ConversationManager {
           sessionId: conversation.sessionId,
           sessionAgent: conversation.sessionAgent,
           lastAgent: conversation.lastAgent,
-          ...(conversation.snapshot.usage && { usage: conversation.snapshot.usage })
+          ...(conversation.snapshot.usage && { usage: conversation.snapshot.usage }),
+          ...(conversation.forkedFrom && { forkedFrom: conversation.forkedFrom })
         })
       }
     }
@@ -1756,8 +1791,40 @@ function finishedTurn(
   item: Extract<TimelineItem, { kind: 'user' }>,
   stopped: boolean
 ): Extract<TimelineItem, { kind: 'user' }> {
-  const { stopped: _previous, ...rest } = item
+  const { stopped: _previous, stoppedAtFork: _fork, ...rest } = item
   return { ...rest, finishedAt: Date.now(), ...(stopped && { stopped: true }) }
+}
+
+/**
+ * Агент исходного чата посреди хода: отвечает на сообщение, работает сам или ещё не
+ * дождался конца инструмента.
+ */
+function isMidTurn(conversation: Conversation): boolean {
+  if (conversation.turn !== null || conversation.unprompted) {
+    return true
+  }
+  const { items } = conversation.snapshot
+  const answer = items.slice(items.findLastIndex(({ kind }) => kind === 'user') + 1)
+  return answer.some((item) => 'status' in item && item.status === 'running')
+}
+
+/**
+ * Лента ответвления: всё, что не закончилось к ответвлению, закрывается, а оборванный ход —
+ * последний ответ — помечается остановленным ответвлением. В копии его никто не продолжит:
+ * ни Atox сам, ни агент без просьбы пользователя.
+ */
+function forkedItems(
+  items: readonly TimelineItem[],
+  forkedAt: number,
+  midTurn: boolean
+): TimelineItem[] {
+  const settled = items.map((item) => settleItem(item, forkedAt))
+  const last = settled.findLastIndex(({ kind }) => kind === 'user')
+  const turn = settled[last]
+  if (midTurn && turn?.kind === 'user') {
+    settled[last] = { ...turn, finishedAt: forkedAt, stopped: true, stoppedAtFork: true }
+  }
+  return settled
 }
 
 function isBusy(conversation: Conversation): boolean {
