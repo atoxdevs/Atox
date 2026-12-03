@@ -653,6 +653,14 @@ function TimelineEntry({ chatId, item }: { chatId: string; item: TimelineItem })
           Switched to {findAgent(item.agent)?.name ?? item.agent}
         </div>
       )
+    case 'background-ended':
+      return (
+        <div className="background-ended" role="status">
+          {item.reason === 'session-ended'
+            ? `Background task “${item.description}” ended with the agent session`
+            : `Background task “${item.description}” is no longer running`}
+        </div>
+      )
     case 'user':
     case 'tool':
       return null

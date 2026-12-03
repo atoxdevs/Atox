@@ -811,6 +811,18 @@ class ClaudeSession implements AgentSession {
     await this.session.stopTask(taskId)
   }
 
+  /**
+   * Повторный `initialize`: в ответ Claude Code сразу присылает `background_tasks_changed` со
+   * всеми живыми задачами процесса, даже пустой. Пока агент ждёт ответа пользователя, запрос
+   * не повторяется: Claude Code прислал бы те же разрешения заново.
+   */
+  async syncBackgroundTasks(): Promise<void> {
+    if (this.requests.hasPending()) {
+      return
+    }
+    await this.session.reinitialize()
+  }
+
   answer(itemId: string, answer: RequestAnswer): void {
     this.requests.answer(itemId, answer)
   }

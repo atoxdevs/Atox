@@ -20,7 +20,7 @@ interface TasksPanelProps {
  */
 export function TasksPanel({ chatId, tasks }: TasksPanelProps) {
   const { terminalWidth } = useSettings()
-  const { stopping, errors, stop } = useStopTask(chatId, tasks)
+  const { stopping, errors, notice, stop } = useStopTask(chatId, tasks)
   const [draftWidth, setDraftWidth] = useState<number | null>(null)
   const width = draftWidth ?? terminalWidth
 
@@ -31,6 +31,11 @@ export function TasksPanel({ chatId, tasks }: TasksPanelProps) {
         {tasks.length > 0 && <span className="changes-panel__count">{tasks.length}</span>}
       </header>
       <div className="changes-panel__body">
+        {notice && (
+          <p className="task-list__notice" role="status">
+            {notice}
+          </p>
+        )}
         {tasks.length === 0 ? (
           <p className="changes-panel__message">
             Nothing is running in the background.

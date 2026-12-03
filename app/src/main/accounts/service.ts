@@ -52,8 +52,11 @@ export interface AccountServices {
    * к основному, а их сессии закрываются, чтобы ничто не держало папку аккаунта.
    */
   onRemoving(agent: AgentId, accountId: string): void
-  /** Вход в аккаунт завершён: списки моделей и лимиты подписки теперь другие. */
-  onSignedIn(agent: AgentId): void
+  /**
+   * Вход в дополнительный аккаунт `accountId` завершён: списки моделей и лимиты подписки
+   * теперь другие, а сессии под этим аккаунтом помнят прежний вход.
+   */
+  onSignedIn(agent: AgentId, accountId: string): void
 }
 
 /**
@@ -227,7 +230,7 @@ export class AccountService {
     }
     await this.readIdentity(account)
     this.services.onChange(this.list())
-    this.services.onSignedIn(account.agent)
+    this.services.onSignedIn(account.agent, account.id)
   }
 
   cancelSignIn(accountId: string): void {
