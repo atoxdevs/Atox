@@ -58,6 +58,9 @@
   --project-tile-size: 24px;
   --project-row-height: 38px;
   --status-gap: 8px;
+  /* Булавка закреплённого чата или проекта и отступ от неё до названия. */
+  --pin-size: 12px;
+  --pin-gap: 5px;
   --worker-toggle-gap: 4px;
   --chat-pane-header-height: 32px;
   --shortcut-reset-size: 22px;
@@ -980,13 +983,22 @@ ul {
   flex: 1;
 }
 
-/* Закреплённый чат или проект: тихая булавка у названия. */
+/* Закреплённый чат или проект: булавка перед названием, вплотную к нему. */
+.pinned-title {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--pin-gap);
+  min-width: 0;
+}
+
 .pin-mark {
-  width: 11px;
-  height: 11px;
+  width: var(--pin-size);
+  height: var(--pin-size);
   flex-shrink: 0;
   color: var(--color-text-muted);
-  opacity: 0.7;
+  fill: currentColor;
+  transform: rotate(45deg);
 }
 
 /*

@@ -274,8 +274,14 @@ export const ProjectItem = memo(function ProjectItem({
             onClick={() => setExpanded((value) => !value)}
           >
             <ProjectGlyph className={glyphClass} />
-            <span className="row__label">{project.name}</span>
-            {project.pinned && <Pin className="pin-mark" aria-label="Pinned" />}
+            {project.pinned ? (
+              <span className="pinned-title">
+                <Pin className="pin-mark" aria-label="Pinned" />
+                <span className="row__label">{project.name}</span>
+              </span>
+            ) : (
+              <span className="row__label">{project.name}</span>
+            )}
           </button>
         )}
         <button
