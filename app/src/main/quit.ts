@@ -1,7 +1,7 @@
 import { app, BrowserWindow } from 'electron'
 import type { ConversationManager } from './conversations/manager'
 import { confirm, describeWorkingAgents } from './dialogs'
-import { handleQuit } from './quitSequence'
+import { describeBackgroundJobs, handleQuit, type QuitWork } from './quitSequence'
 import type { TerminalManager } from './terminals'
 
 interface Flushable {
@@ -32,7 +32,10 @@ export function setupQuitHandling({
   const cancelListeners = new Set<() => void>()
 
   const { confirmQuit: quitNow } = handleQuit(app, {
-    working: () => conversations.runningChatIds().length,
+    working: () => ({
+      chats: conversations.runningChatIds().length,
+      backgroundJobs: conversations.backgroundJobCount()
+    }),
     confirm: confirmQuit,
     cancelled: () => cancelListeners.forEach((listener) => listener()),
     tearDown: () => {
@@ -50,11 +53,18 @@ export function setupQuitHandling({
   return { onQuitCancelled: (listener) => cancelListeners.add(listener) }
 }
 
-function confirmQuit(working: number): Promise<boolean> {
-  const location = working === 1 ? 'in a chat' : `in ${working} chats`
+function confirmQuit({ chats, backgroundJobs }: QuitWork): Promise<boolean> {
+  const location = chats === 1 ? 'in a chat' : `in ${chats} chats`
+  const detail = [
+    chats > 0 && describeWorkingAgents(chats, location, 'Quitting'),
+    describeBackgroundJobs(backgroundJobs),
+    chats > 0 && 'The work resumes on its own when you open Atox again.'
+  ]
+    .filter(Boolean)
+    .join(' ')
   return confirm(BrowserWindow.getFocusedWindow(), {
     message: 'Quit Atox?',
-    detail: `${describeWorkingAgents(working, location, 'Quitting')} The work resumes on its own when you open Atox again.`,
+    detail,
     confirmLabel: 'Quit'
   })
 }

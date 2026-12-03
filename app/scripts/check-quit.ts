@@ -3,7 +3,12 @@
  * сорвавшийся выход оставляет приложение рабочим. Запуск: `npm run check:quit`.
  */
 import assert from 'node:assert/strict'
-import { handleQuit, type QuitEvent } from '../src/main/quitSequence.ts'
+import {
+  describeBackgroundJobs,
+  handleQuit,
+  type QuitEvent,
+  type QuitWork
+} from '../src/main/quitSequence.ts'
 
 const tick = () => new Promise((resolve) => setImmediate(resolve))
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -33,16 +38,23 @@ function fakeApp() {
 
 function fakeSteps({
   working = 1,
+  backgroundJobs = 0,
   confirmed = true,
   flush = () => Promise.resolve()
-}: { working?: number; confirmed?: boolean; flush?: () => Promise<void> } = {}) {
-  const calls = { confirm: 0, cancelled: 0, tearDown: 0, flush: 0 }
+}: {
+  working?: number
+  backgroundJobs?: number
+  confirmed?: boolean
+  flush?: () => Promise<void>
+} = {}) {
+  const calls = { confirm: 0, cancelled: 0, tearDown: 0, flush: 0, asked: [] as QuitWork[] }
   return {
     calls,
     steps: {
-      working: () => working,
-      confirm: async () => {
+      working: () => ({ chats: working, backgroundJobs }),
+      confirm: async (work: QuitWork) => {
         calls.confirm += 1
+        calls.asked.push(work)
         return confirmed
       },
       cancelled: () => {
@@ -125,6 +137,28 @@ function fakeSteps({
   assert.equal(app.emit('will-quit'), true)
   assert.equal(calls.tearDown, 1)
 }
+
+// Агенты свободны, но идут их фоновые задачи: выход их остановит — его подтверждают.
+{
+  const app = fakeApp()
+  const { steps, calls } = fakeSteps({ working: 0, backgroundJobs: 2, confirmed: false })
+  handleQuit(app, steps)
+  assert.equal(app.emit('before-quit'), true, 'background jobs need a confirmation')
+  await tick()
+  assert.deepEqual(calls.asked, [{ chats: 0, backgroundJobs: 2 }])
+  assert.equal(calls.cancelled, 1)
+  assert.equal(app.quits, 0)
+}
+
+assert.equal(describeBackgroundJobs(0), '')
+assert.equal(
+  describeBackgroundJobs(1),
+  '1 background job will be stopped and restarted after relaunch.'
+)
+assert.equal(
+  describeBackgroundJobs(2),
+  '2 background jobs will be stopped and restarted after relaunch.'
+)
 
 // Запись зависла: Atox всё равно выходит, а не висит без окон.
 {

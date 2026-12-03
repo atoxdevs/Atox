@@ -204,6 +204,12 @@ export type TimelineItem =
        * не продолжал — работу продолжает исходный чат.
        */
       stoppedAtFork?: boolean
+      /**
+       * Сообщение отправил сам Atox, а не пользователь: `background-restart` — просьба
+       * перезапустить фоновые задачи, которые остановил перезапуск Atox. В ленте вместо текста
+       * — строка о перезапуске задач.
+       */
+      automatic?: 'background-restart'
     }
   | {
       kind: 'assistant'
@@ -310,6 +316,11 @@ export type TimelineItem =
       description: string
       reason: BackgroundEndReason
     }
+  /**
+   * Atox перезапустился, пока у агента шли фоновые задачи, и попросил агента запустить нужные
+   * из них снова. `tasks` — описания задач, как в панели фоновых задач.
+   */
+  | { kind: 'background-restart'; id: string; tasks: string[] }
   | {
       /** Картинка, которую нарисовал агент. */
       kind: 'image'
@@ -382,6 +393,10 @@ export interface BackgroundTask {
   description: string
   /** Агент умеет остановить именно эту задачу; нет — кнопки «стоп» у неё не будет. */
   stoppable?: boolean
+  /** Команда задачи (`Bash` в фоне, `Monitor`), если агент её сообщил. */
+  command?: string
+  /** Когда задача запущена, мс с начала эпохи. */
+  startedAt?: number
 }
 
 export interface ConversationSnapshot {
