@@ -669,6 +669,8 @@ class ClaudeSession implements AgentSession {
 
   /** Ссылка на этот разговор в приложении Claude, пока включён Remote Control. */
   private remoteUrl: string | null = null
+  /** Просьба включить Remote Control, на которую Claude Code ещё не ответил. */
+  private enablingRemoteControl: Promise<string> | null = null
   /** Идентификатор разговора Claude Code: по нему находится его запись. */
   private sessionId: string | null = null
   /** `uuid` сообщений, которые отправил Atox. */
@@ -721,15 +723,15 @@ class ClaudeSession implements AgentSession {
       this.showCommandOutput('Remote Control is off.')
       return
     }
-    if (!this.remoteUrl) {
-      const response = await withTimeout(controls.enableRemoteControl(true))
-      if (!response?.session_url) {
-        throw new Error('Remote Control did not start. It needs a Claude subscription.')
-      }
-      this.remoteUrl = response.session_url
-      this.events.remoteControlChanged(this.remoteUrl)
-    }
-    if (previousUrl === this.remoteUrl) {
+    // Восстановление и `/remote-control` в только что запущенной сессии включают его вместе:
+    // Claude Code получает одну просьбу, оба ждут её ответа.
+    const enable = controls.enableRemoteControl.bind(controls)
+    const url =
+      this.remoteUrl ??
+      (await (this.enablingRemoteControl ??= this.enableRemoteControl(enable).finally(() => {
+        this.enablingRemoteControl = null
+      })))
+    if (previousUrl === url) {
       return
     }
     const foreign = this.sessionId
@@ -737,13 +739,25 @@ class ClaudeSession implements AgentSession {
       : null
     this.showCommandOutput(
       `Remote Control is ${previousUrl ? 'back on with a new link' : 'on'}. Open this chat in ` +
-        `the Claude app on your phone or at [${this.remoteUrl}](${this.remoteUrl}).` +
+        `the Claude app on your phone or at [${url}](${url}).` +
         (foreign
           ? ' Earlier messages stay on this computer: this chat was also used with another ' +
             'Claude account, and Claude Code does not share them. New messages sync both ways.'
           : '') +
         ` Run \`/remote-control off\` to turn it off.`
     )
+  }
+
+  private async enableRemoteControl(
+    enable: NonNullable<AccountControls['enableRemoteControl']>
+  ): Promise<string> {
+    const response = await withTimeout(enable(true))
+    if (!response?.session_url) {
+      throw new Error('Remote Control did not start. It needs a Claude subscription.')
+    }
+    this.remoteUrl = response.session_url
+    this.events.remoteControlChanged(this.remoteUrl)
+    return this.remoteUrl
   }
 
   /** Сессию перезапустили, а в чате был включён Remote Control: он включается снова. */
