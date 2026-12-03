@@ -17,6 +17,7 @@ import {
   type Query,
   type SDKMessage,
   type SDKRateLimitInfo,
+  type SDKResultMessage,
   type SDKUserMessage
 } from '@anthropic-ai/claude-agent-sdk'
 import {
@@ -636,6 +637,7 @@ class ClaudeSession implements AgentSession {
       return
     }
     this.interrupted = false
+    this.turnMessage = null
     Object.assign(this.turnTokens, { finished: 0, message: 0, estimate: 0, reported: 0 })
     if (images.length === 0) {
       this.pushMessage(text)
@@ -652,6 +654,7 @@ class ClaudeSession implements AgentSession {
   /** Сообщение от Atox: его повтор потом узнаётся по `uuid` и в ленту второй раз не идёт. */
   private pushMessage(content: SDKUserMessage['message']['content']): void {
     const uuid = randomUUID()
+    this.turnMessage = { uuid, waiting: false }
     this.sentMessages.add(uuid)
     if (this.sentMessages.size > MAX_SENT_MESSAGES) {
       const [oldest] = this.sentMessages
@@ -675,6 +678,12 @@ class ClaudeSession implements AgentSession {
   private sessionId: string | null = null
   /** `uuid` сообщений, которые отправил Atox. */
   private readonly sentMessages = new Set<string>()
+  /**
+   * Сообщение, ответа на которое ждёт ход Atox. `waiting` — Claude Code поставил его в очередь
+   * и ещё не взял: сейчас идёт чужой ход, например начатый им самим после перезапуска
+   * (уведомление о фоновых задачах прежней сессии). Его конец — не конец хода Atox.
+   */
+  private turnMessage: { uuid: string; waiting: boolean } | null = null
   /** Сообщение с телефона, текст которого уже показан: ответ на него придерживать незачем. */
   private shownRemoteMessage: string | null = null
   /**
@@ -928,6 +937,14 @@ class ClaudeSession implements AgentSession {
     const raw: unknown = message
     if (isCommandLifecycle(raw)) {
       const { command_uuid: uuid, state } = raw
+      if (this.turnMessage?.uuid === uuid) {
+        this.turnMessage.waiting = state === 'queued'
+        // Сообщение сняли с очереди, так и не начав: ответа на него не будет.
+        if (state === 'cancelled') {
+          this.turnMessage = null
+          this.events.turnFinished()
+        }
+      }
       if (
         state === 'started' &&
         !this.sentMessages.has(uuid) &&
@@ -976,6 +993,21 @@ class ClaudeSession implements AgentSession {
       return
     }
     this.handle(message)
+  }
+
+  /**
+   * Закончился ли этим `result` ход Atox. Claude Code новее называет сообщения, которые ход
+   * обработал; старее — нет, и тогда ход не закончился, только пока сообщение Atox в очереди.
+   * После «Стопа» ход заканчивается любым `result`, как раньше: ждать сообщение незачем.
+   */
+  private endsTurn(result: SDKResultMessage): boolean {
+    const own = this.turnMessage
+    if (!own || this.interrupted) {
+      return true
+    }
+    const named =
+      result.user_message_uuids ?? (result.user_message_uuid ? [result.user_message_uuid] : null)
+    return named && named.length > 0 ? named.includes(own.uuid) : !own.waiting
   }
 
   /** Текст сообщения с телефона пришёл или ждать его больше нечего: придержанное идёт дальше. */
@@ -1081,6 +1113,11 @@ class ClaudeSession implements AgentSession {
             (message.usage.cache_read_input_tokens ?? 0) +
             (message.usage.cache_creation_input_tokens ?? 0)
         })
+        // Закончился чужой ход: сообщение Atox он не обрабатывал, его ход ещё впереди.
+        if (!this.endsTurn(message)) {
+          break
+        }
+        this.turnMessage = null
         this.events.turnFinished()
         void this.reportUsage()
         break
