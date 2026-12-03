@@ -157,8 +157,9 @@ interface Conversation {
   /**
    * В сессии включён Remote Control: новая сессия, сменившая её (другая модель, аккаунт,
    * обновление агента), включает его снова — иначе телефон останется с отключённым чатом.
+   * Ссылка на чат в приложении Claude; `null` — выключен.
    */
-  remoteControl: boolean
+  remoteControl: string | null
   /** Сообщения, которые агент ещё не начал обрабатывать. */
   queue: QueuedMessage[]
   /**
@@ -985,7 +986,7 @@ export class ConversationManager {
             forkNoteTurn: null,
             disposed: false,
             stale: false,
-            remoteControl: false,
+            remoteControl: null,
             queue,
             queuePaused: queue.length > 0,
             turn: null,
@@ -1476,9 +1477,9 @@ export class ConversationManager {
           this.noteActivity(chatId, conversation, session)
           this.persist(chatId, conversation)
         },
-        remoteControlChanged: (on) => {
+        remoteControlChanged: (url) => {
           if (conversation.session === session) {
-            conversation.remoteControl = on
+            conversation.remoteControl = url
           }
         }
       }
@@ -1486,9 +1487,9 @@ export class ConversationManager {
     conversation.session = session
     if (conversation.remoteControl) {
       if (session.restoreRemoteControl) {
-        void session.restoreRemoteControl()
+        void session.restoreRemoteControl(conversation.remoteControl)
       } else {
-        conversation.remoteControl = false
+        conversation.remoteControl = null
       }
     }
     return session

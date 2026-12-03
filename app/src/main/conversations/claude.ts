@@ -703,7 +703,13 @@ class ClaudeSession implements AgentSession {
     }
   }
 
-  private async toggleRemoteControl(off: boolean, restored = false): Promise<void> {
+  /**
+   * `/remote-control` или его восстановление в новой сессии чата (`previousUrl` — ссылка, по
+   * которой он работал в прежней). Восстановление по той же ссылке ничего не пишет в ленту:
+   * для телефона чат не менялся, а сессии перезапускаются часто — после смены модели или
+   * «Стопа», который агент не принял.
+   */
+  private async toggleRemoteControl(off: boolean, previousUrl?: string): Promise<void> {
     const controls = this.session as unknown as AccountControls
     if (!controls.enableRemoteControl) {
       throw new Error('This version of Claude Code has no Remote Control.')
@@ -711,7 +717,7 @@ class ClaudeSession implements AgentSession {
     if (off) {
       await controls.enableRemoteControl(false)
       this.remoteUrl = null
-      this.events.remoteControlChanged(false)
+      this.events.remoteControlChanged(null)
       this.showCommandOutput('Remote Control is off.')
       return
     }
@@ -721,14 +727,17 @@ class ClaudeSession implements AgentSession {
         throw new Error('Remote Control did not start. It needs a Claude subscription.')
       }
       this.remoteUrl = response.session_url
-      this.events.remoteControlChanged(true)
+      this.events.remoteControlChanged(this.remoteUrl)
+    }
+    if (previousUrl === this.remoteUrl) {
+      return
     }
     const foreign = this.sessionId
       ? await namesAnotherAccount(this.options.env, this.sessionId).catch(() => null)
       : null
     this.showCommandOutput(
-      `Remote Control is ${restored ? 'back on' : 'on'}. Open this chat in the Claude app on your ` +
-        `phone or at [${this.remoteUrl}](${this.remoteUrl}).` +
+      `Remote Control is ${previousUrl ? 'back on with a new link' : 'on'}. Open this chat in ` +
+        `the Claude app on your phone or at [${this.remoteUrl}](${this.remoteUrl}).` +
         (foreign
           ? ' Earlier messages stay on this computer: this chat was also used with another ' +
             'Claude account, and Claude Code does not share them. New messages sync both ways.'
@@ -738,11 +747,11 @@ class ClaudeSession implements AgentSession {
   }
 
   /** Сессию перезапустили, а в чате был включён Remote Control: он включается снова. */
-  async restoreRemoteControl(): Promise<void> {
+  async restoreRemoteControl(previousUrl: string): Promise<void> {
     try {
-      await this.toggleRemoteControl(false, true)
+      await this.toggleRemoteControl(false, previousUrl)
     } catch (error) {
-      this.events.remoteControlChanged(false)
+      this.events.remoteControlChanged(null)
       this.reportError(`Remote Control did not turn back on. ${errorMessage(error)}`)
     }
   }
@@ -940,7 +949,7 @@ class ClaudeSession implements AgentSession {
     if (isBridgeState(raw)) {
       if (raw.state === 'failed' && this.remoteUrl) {
         this.remoteUrl = null
-        this.events.remoteControlChanged(false)
+        this.events.remoteControlChanged(null)
         this.showCommandOutput(
           `Remote Control stopped${raw.detail ? `: ${raw.detail}` : ''}. ` +
             'Run `/remote-control` to turn it on again.'
