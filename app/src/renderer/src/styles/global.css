@@ -713,11 +713,59 @@ ul {
 }
 
 /* Пространства — вкладки в одну строку; когда они не помещаются, строка прокручивается. */
+.space-picker {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
 .space-tabs {
   display: flex;
+  flex: 1;
+  min-width: 0;
   gap: var(--row-spacing);
   overflow-x: auto;
   scrollbar-width: none;
+}
+
+/*
+ * Сводное состояние чатов другого пространства — тот же кружок, что у чатов, после имени.
+ * Отступ справа вместо паддинга: кружок прижат к краю вкладки, как у строк чатов.
+ */
+.space-tab .chat-status {
+  margin-right: -2px;
+}
+
+/*
+ * Вкладка с состоянием ушла за край строки: её кружок стоит у этого края, клик прокручивает
+ * к ней. Рядом со строкой, а не поверх неё — фон сайдбара полупрозрачный.
+ */
+.space-edge {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-tab-height);
+  height: var(--space-tab-height);
+  border-radius: 999px;
+  color: var(--color-text-muted);
+}
+
+.space-edge .icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* Кружок — значок в углу стрелки: что именно ждёт за этим краем. */
+.space-edge .chat-status {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+}
+
+.space-edge:hover {
+  background: var(--color-hover);
 }
 
 .space-tab {
