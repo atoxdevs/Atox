@@ -41,6 +41,7 @@ import { errorMessage } from './display'
 import { forkNote, handoffMessage, withForkNote, type ForkOrigin } from './handoff'
 import { PromiseCache } from './promiseCache'
 import type { InFlightStore, InFlightTurn } from './inFlight'
+import type { DraftStore } from '../drafts'
 import {
   CONTINUE_PROMPT,
   NETWORK_CHECK_INTERVAL_MS,
@@ -211,6 +212,8 @@ export interface ConversationServices {
   transcripts: TranscriptStore
   /** Какие чаты посреди работы: после перезапуска Atox они продолжат её сами. */
   inFlight: InFlightStore
+  /** Неотправленные сообщения чатов: удаляются вместе с чатом. */
+  drafts?: Pick<DraftStore, 'delete'>
   /** Окружение процесса агента; с `chatId` — с переменными для команды `atox` этого чата. */
   environment(chatId?: string): Promise<Record<string, string>>
   onEvent(event: ConversationEvent): void
@@ -774,6 +777,7 @@ export class ConversationManager {
   /** Чат удалён: агент останавливается, лента стирается. */
   async remove(chatId: string): Promise<void> {
     this.forgetInFlight(chatId)
+    this.services.drafts?.delete(chatId)
     const conversation = await this.conversations.get(chatId)?.catch(() => null)
     this.conversations.delete(chatId)
     this.loaded.delete(chatId)

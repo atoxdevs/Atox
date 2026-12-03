@@ -7,6 +7,10 @@ import { IMAGE_FORMATS } from '../shared/attachments'
 /** Картинки лежат во временном каталоге системы — macOS сама удаляет из него старые файлы. */
 const PASTED_IMAGES_DIR = 'pasted-images'
 
+/** Каталог вставленных картинок. */
+export function pastedImagesDirectory(): string {
+  return join(app.getPath('temp'), app.getName(), PASTED_IMAGES_DIR)
+}
 
 /**
  * Сохраняет вставленную картинку во временный файл и возвращает путь к нему.
@@ -21,7 +25,7 @@ export async function savePastedImage(
   if (!extension) {
     throw new Error(`Unsupported image type: ${type}`)
   }
-  const directory = join(app.getPath('temp'), app.getName(), PASTED_IMAGES_DIR)
+  const directory = pastedImagesDirectory()
   await mkdir(directory, { recursive: true })
   const path = join(directory, `${randomUUID()}.${extension}`)
   await writeFile(path, data instanceof Uint8Array ? data : Buffer.from(data))

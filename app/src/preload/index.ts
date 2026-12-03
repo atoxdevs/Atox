@@ -211,6 +211,10 @@ const api: AtoxApi = {
       ipcRenderer.invoke(IpcChannel.FilesSavePastedImage, await image.arrayBuffer(), image.type),
     open: (path, baseDirectory) => ipcRenderer.invoke(IpcChannel.FilesOpen, path, baseDirectory)
   },
+  drafts: {
+    list: () => ipcRenderer.invoke(IpcChannel.DraftsList),
+    save: (changes) => ipcRenderer.send(IpcChannel.DraftsSave, changes)
+  },
   links: {
     preview: (url, chatId) => ipcRenderer.invoke(IpcChannel.LinksPreview, url, chatId)
   },
