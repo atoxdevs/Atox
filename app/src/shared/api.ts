@@ -191,6 +191,8 @@ export interface AtoxApi {
     answerRequest(chatId: string, itemId: string, answer: RequestAnswer): Promise<void>
     /** Вход в аккаунт агента чата — кнопка под ошибкой входа, то же, что `/login`. */
     signIn(chatId: string): Promise<void>
+    /** Кнопка «Retry» под ходом, который не удалось продолжить после обрыва (`itemId` — его строка). */
+    retryTurn(chatId: string, itemId: string): Promise<void>
     /** События ленты одного чата. */
     onEvent(chatId: string, listener: (event: ConversationEvent) => void): () => void
     /** В каком-либо чате что-то произошло: пора обновить обзор агентов. */
@@ -201,6 +203,8 @@ export interface AtoxApi {
     onWaitingChange(
       listener: (chatId: string, waitingFor: UserRequestKind | null) => void
     ): () => void
+    /** Сколько фоновых задач идёт у агента какого-либо чата; `0` — ни одной. */
+    onBackgroundTasksChange(listener: (chatId: string, count: number) => void): () => void
   }
   /** Терминал проекта в панели справа от чатов: оболочка в папке проекта. */
   terminals: {
@@ -515,6 +519,7 @@ export const IpcChannel = {
   ConversationsReorderQueued: 'conversations:reorder-queued',
   ConversationsAnswerRequest: 'conversations:answer-request',
   ConversationsSignIn: 'conversations:sign-in',
+  ConversationsRetryTurn: 'conversations:retry-turn',
   ConversationsCommands: 'conversations:commands',
   ConversationsRunCommand: 'conversations:run-command',
   ConversationsContext: 'conversations:context',

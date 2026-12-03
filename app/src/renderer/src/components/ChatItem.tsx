@@ -6,7 +6,8 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type MouseEvent
+  type MouseEvent,
+  type ReactNode
 } from 'react'
 import {
   Archive,
@@ -25,7 +26,7 @@ import { findAgent } from '../../../shared/agents'
 import type { Chat } from '../../../shared/models'
 import { isCommandClick } from '../../../shared/shortcuts'
 import { useCanvasNavigation, useChatCanvases } from '../hooks/CanvasesContext'
-import { useChatActivity } from '../hooks/ChatActivityContext'
+import { useBackgroundTaskCount, useChatActivity } from '../hooks/ChatActivityContext'
 import { useProjectActions } from '../hooks/ProjectsContext'
 import { chatPullRequests } from '../lib/chatPullRequests'
 import { PULL_REQUEST_LOOK } from '../lib/githubStates'
@@ -263,16 +264,18 @@ function ChatRow({
     <span className="row__label">{chat.title}</span>
   )
 
-  // Состояние чата — кружок у правого края; у помощника слева значок его агента.
+  // Состояние чата — кружок у правого края; у форка и помощника — значок, а пока они заняты, их индикатор.
   const content = (
     <span className="chat-title">
       {compact && (
         <span className="worker-agent">
-          {chat.fork ? (
-            <GitFork className="agent-icon" aria-hidden />
-          ) : (
-            <AgentIcon agent={chat.agent} className="agent-icon" aria-hidden />
-          )}
+          <NestedChatIndicator chatId={chat.id}>
+            {chat.fork ? (
+              <GitFork className="agent-icon" aria-hidden />
+            ) : (
+              <AgentIcon agent={chat.agent} className="agent-icon" aria-hidden />
+            )}
+          </NestedChatIndicator>
         </span>
       )}
       {title}
@@ -379,5 +382,21 @@ function ChatActivityStatus({
   chatId: string
   workerChatIds?: readonly string[]
 }) {
-  return <ChatStatus status={useChatActivity(chatId, workerChatIds)} />
+  const status = useChatActivity(chatId, workerChatIds)
+  const backgroundTasks = useBackgroundTaskCount(chatId, workerChatIds)
+  return <ChatStatus status={status} backgroundTasks={backgroundTasks} />
+}
+
+/**
+ * Вложенный чат — форк или помощник: пока он работает, ждёт ответа или в нём есть непрочитанное,
+ * на месте значка стоит его собственный индикатор, иначе по сайдбару не видно, что форк занят.
+ */
+function NestedChatIndicator({ chatId, children }: { chatId: string; children: ReactNode }) {
+  const status = useChatActivity(chatId)
+  const backgroundTasks = useBackgroundTaskCount(chatId)
+  return status === 'idle' ? (
+    children
+  ) : (
+    <ChatStatus status={status} backgroundTasks={backgroundTasks} />
+  )
 }

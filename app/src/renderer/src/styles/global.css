@@ -1013,6 +1013,26 @@ ul {
 }
 
 /*
+ * Ход закончился, а фоновые задачи агента идут: полое кольцо приглушённого цвета, которое
+ * медленно «дышит», — заметно, что агент занят, но спокойнее, чем сплошной пульсирующий кружок.
+ */
+.chat-status__dot[data-status='background'] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--color-text-muted);
+  animation: status-breathe 2.8s ease-in-out infinite;
+}
+
+:root[data-window-focused='false'] .chat-status__dot[data-status='background'] {
+  animation: none;
+}
+
+@keyframes status-breathe {
+  50% {
+    opacity: 0.4;
+  }
+}
+
+/*
  * Агент закончил или зовёт пользователя — кружок мягко «выпрыгивает». У состояний разные
  * имена анимации, чтобы она проигрывалась заново и при переходе одного в другое.
  */
@@ -1047,6 +1067,7 @@ ul {
 
 @media (prefers-reduced-motion: reduce) {
   .chat-status__dot[data-status='working'],
+  .chat-status__dot[data-status='background'],
   .chat-status__dot[data-status='unread'],
   .chat-status__dot[data-status='waiting'] {
     animation: none;
@@ -3579,6 +3600,26 @@ ul {
   flex-shrink: 0;
 }
 
+.reconnect__retry {
+  margin-left: 4px;
+  padding: 1px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.reconnect__retry:hover:not(:disabled) {
+  background: var(--color-hover);
+}
+
+.reconnect__retry:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .compaction {
   display: flex;
   align-items: center;
@@ -4661,6 +4702,10 @@ ul {
   min-width: 0;
   padding: 6px 10px;
   border-radius: 6px;
+}
+
+.command-menu__item--loading {
+  cursor: default;
 }
 
 .command-menu__item[aria-selected='true'] {

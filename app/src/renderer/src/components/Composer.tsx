@@ -96,15 +96,19 @@ export const Composer = memo(function Composer({
 
   // Подсказки команд: видны, пока набирается имя команды и их не закрыли Escape.
   const commandQuery = COMMAND_NAME.exec(text)?.[1]
-  const commands = useAgentCommands(chat.id, chat.agent, commandQuery !== undefined)
+  const { commands, loading: commandsLoading } = useAgentCommands(
+    chat.id,
+    chat.agent,
+    commandQuery !== undefined
+  )
   const { promptTemplates } = useSettings()
   const findTemplate = (name: string): PromptTemplate | undefined =>
     promptTemplates.find((template) => template.name === name)
   const [dismissedText, setDismissedText] = useState<string | null>(null)
-  const suggestions =
-    commandQuery !== undefined && dismissedText !== text
-      ? filterCommands(commands, commandQuery)
-      : []
+  const menuOpen = commandQuery !== undefined && dismissedText !== text
+  const suggestions = menuOpen ? filterCommands(commands, commandQuery) : []
+  // Скиллы агента ещё не пришли: «/скилл» мог бы быть среди них, и Enter не отправляет вслепую.
+  const waitingForCommands = menuOpen && commandsLoading
   const [activeIndex, setActiveIndex] = useState(0)
   const [pickerRequest, setPickerRequest] = useState(0)
 
@@ -274,6 +278,14 @@ export const Composer = memo(function Composer({
     inputRef.current?.focus()
   }
 
+  /**
+   * Enter или клик по подсказке. Имя набрано целиком — команда выполняется, как в терминале.
+   * Набрано не целиком — команда только дописывается в поле: скилл без подсказки аргументов
+   * иначе ушёл бы агенту голым «/скилл», а к нему обычно ещё пишут, что сделать.
+   */
+  const pickCommand = (command: AgentCommand) =>
+    chooseCommand(command, commandQuery?.toLowerCase() === command.name.toLowerCase())
+
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) {
       return
@@ -297,13 +309,23 @@ export const Composer = memo(function Composer({
         return
       }
       if (event.key === 'Enter' && !event.shiftKey && handled()) {
-        chooseCommand(active, true)
+        pickCommand(active)
         return
       }
       if (event.key === 'Escape' && handled()) {
         setDismissedText(text)
         return
       }
+    }
+    if (waitingForCommands && (event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey) {
+      // Подсказка появится, когда придут команды агента: тогда Enter её и выберет.
+      event.preventDefault()
+      return
+    }
+    if (waitingForCommands && event.key === 'Escape') {
+      event.preventDefault()
+      setDismissedText(text)
+      return
     }
     // Enter с Shift — новая строка, а не отправка.
     if (event.key === 'Enter' && !event.shiftKey) {
@@ -425,12 +447,13 @@ export const Composer = memo(function Composer({
         send()
       }}
     >
-      {suggestions.length > 0 && (
+      {(suggestions.length > 0 || waitingForCommands) && (
         <CommandMenu
           commands={suggestions}
+          loading={waitingForCommands}
           activeIndex={activeIndex}
           onHover={setActiveIndex}
-          onChoose={(command) => chooseCommand(command, true)}
+          onChoose={pickCommand}
         />
       )}
       <AgentCliNotice agent={chat.agent} />

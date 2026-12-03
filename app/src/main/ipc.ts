@@ -462,6 +462,9 @@ export function registerIpcHandlers({
   ipcMain.handle(IpcChannel.ConversationsSignIn, (_event, chatId: string) =>
     conversations.signIn(chatId)
   )
+  ipcMain.handle(IpcChannel.ConversationsRetryTurn, (_event, chatId: string, itemId: unknown) =>
+    conversations.retryTurn(chatId, String(itemId))
+  )
 
   ipcMain.handle(IpcChannel.TerminalsAttach, (_event, projectId: string, size: unknown) =>
     terminals.attach(projectId, store.getProject(projectId).path, parseTerminalSize(size))

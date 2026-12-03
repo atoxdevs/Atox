@@ -22,6 +22,7 @@ function createConversationEventHub() {
   const listeners = new Map<string, Set<Listener<ConversationEvent>>>()
   const runningListeners = new Set<(chatId: string, running: boolean) => void>()
   const waitingListeners = new Set<(chatId: string, waitingFor: UserRequestKind | null) => void>()
+  const backgroundListeners = new Set<(chatId: string, count: number) => void>()
   const anyListeners = new Set<() => void>()
 
   ipcRenderer.on(IpcChannel.ConversationsEvent, (_event, payload: ConversationEvent) => {
@@ -32,6 +33,9 @@ function createConversationEventHub() {
     }
     if (payload.type === 'waiting') {
       waitingListeners.forEach((listener) => listener(payload.chatId, payload.waitingFor))
+    }
+    if (payload.type === 'background') {
+      backgroundListeners.forEach((listener) => listener(payload.chatId, payload.tasks.length))
     }
   })
 
@@ -45,6 +49,7 @@ function createConversationEventHub() {
     }
   const onRunningChange = subscribe(runningListeners)
   const onWaitingChange = subscribe(waitingListeners)
+  const onBackgroundTasksChange = subscribe(backgroundListeners)
   const onAnyEvent = subscribe(anyListeners)
 
   const onEvent = (chatId: string, listener: Listener<ConversationEvent>) => {
@@ -60,7 +65,7 @@ function createConversationEventHub() {
     }
   }
 
-  return { onEvent, onAnyEvent, onRunningChange, onWaitingChange }
+  return { onEvent, onAnyEvent, onRunningChange, onWaitingChange, onBackgroundTasksChange }
 }
 
 const conversationEvents = createConversationEventHub()
@@ -184,10 +189,13 @@ const api: AtoxApi = {
     answerRequest: (chatId, itemId, answer) =>
       ipcRenderer.invoke(IpcChannel.ConversationsAnswerRequest, chatId, itemId, answer),
     signIn: (chatId) => ipcRenderer.invoke(IpcChannel.ConversationsSignIn, chatId),
+    retryTurn: (chatId, itemId) =>
+      ipcRenderer.invoke(IpcChannel.ConversationsRetryTurn, chatId, itemId),
     onEvent: conversationEvents.onEvent,
     onAnyEvent: conversationEvents.onAnyEvent,
     onRunningChange: conversationEvents.onRunningChange,
-    onWaitingChange: conversationEvents.onWaitingChange
+    onWaitingChange: conversationEvents.onWaitingChange,
+    onBackgroundTasksChange: conversationEvents.onBackgroundTasksChange
   },
   terminals: {
     attach: (projectId, size) => ipcRenderer.invoke(IpcChannel.TerminalsAttach, projectId, size),

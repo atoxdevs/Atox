@@ -3,7 +3,7 @@ import { X } from 'lucide-react'
 import type { ConversationStep, ConversationSummary } from '../../../shared/conversation'
 import { workerParentId } from '../../../shared/chats'
 import type { Chat, Project, Space } from '../../../shared/models'
-import { useChatActivity } from '../hooks/ChatActivityContext'
+import { useBackgroundTaskCount, useChatActivity } from '../hooks/ChatActivityContext'
 import { useConversationSummaries } from '../hooks/useConversationSummaries'
 import { useProjectsContext } from '../hooks/ProjectsContext'
 import { formatDuration, formatTokens, toolVerb } from '../lib/conversationText'
@@ -190,6 +190,7 @@ function AgentButton({
   nested
 }: Required<AgentRowProps> & { nested?: boolean }) {
   const status = useChatActivity(chat.id)
+  const backgroundTasks = useBackgroundTaskCount(chat.id)
   // Чат, который ждёт помощников, показывается работающим, а не законченным.
   const finishedAt = summary.running || helpers.length > 0 ? undefined : summary.finishedAt
   const activity =
@@ -207,7 +208,7 @@ function AgentButton({
       data-nested={nested}
       onClick={() => onOpen(chat.id)}
     >
-      <ChatStatus status={status} />
+      <ChatStatus status={status} backgroundTasks={backgroundTasks} />
       <span className="agent-row__title">{chat.title}</span>
       {finishedAt === undefined ? (
         <span className="agent-row__time" title="Working for">

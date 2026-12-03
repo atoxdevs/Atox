@@ -35,6 +35,7 @@ import type { AccountIdentity } from '../../shared/accounts'
 import { AsyncQueue } from './asyncQueue'
 import { isAuthError } from './authErrors'
 import { toCatalog } from './claudeCatalog'
+import { readClaudeCommandFiles } from './claudeCommandFiles'
 import { readClaudeMcpServers, readClaudePlugins, readClaudeSkills } from './claudeIntegrations'
 import { namesAnotherAccount, remoteMessageText } from './claudeRemoteControl'
 import { displayPath, errorMessage } from './display'
@@ -219,6 +220,10 @@ export const claudeDriver: AgentDriver = {
         })),
       ...ATOX_COMMANDS
     ])
+  },
+
+  async fallbackCommands(location) {
+    return [...(await readClaudeCommandFiles(location)), ...ATOX_COMMANDS]
   },
 
   plugins(launch) {
@@ -664,6 +669,8 @@ class ClaudeSession implements AgentSession {
 
   /** Ссылка на этот разговор в приложении Claude, пока включён Remote Control. */
   private remoteUrl: string | null = null
+  /** Просьба включить Remote Control, на которую Claude Code ещё не ответил. */
+  private enablingRemoteControl: Promise<string> | null = null
   /** Идентификатор разговора Claude Code: по нему находится его запись. */
   private sessionId: string | null = null
   /** `uuid` сообщений, которые отправил Atox. */
@@ -698,7 +705,13 @@ class ClaudeSession implements AgentSession {
     }
   }
 
-  private async toggleRemoteControl(off: boolean, restored = false): Promise<void> {
+  /**
+   * `/remote-control` или его восстановление в новой сессии чата (`previousUrl` — ссылка, по
+   * которой он работал в прежней). Восстановление по той же ссылке ничего не пишет в ленту:
+   * для телефона чат не менялся, а сессии перезапускаются часто — после смены модели или
+   * «Стопа», который агент не принял.
+   */
+  private async toggleRemoteControl(off: boolean, previousUrl?: string): Promise<void> {
     const controls = this.session as unknown as AccountControls
     if (!controls.enableRemoteControl) {
       throw new Error('This version of Claude Code has no Remote Control.')
@@ -706,24 +719,27 @@ class ClaudeSession implements AgentSession {
     if (off) {
       await controls.enableRemoteControl(false)
       this.remoteUrl = null
-      this.events.remoteControlChanged(false)
+      this.events.remoteControlChanged(null)
       this.showCommandOutput('Remote Control is off.')
       return
     }
-    if (!this.remoteUrl) {
-      const response = await withTimeout(controls.enableRemoteControl(true))
-      if (!response?.session_url) {
-        throw new Error('Remote Control did not start. It needs a Claude subscription.')
-      }
-      this.remoteUrl = response.session_url
-      this.events.remoteControlChanged(true)
+    // Восстановление и `/remote-control` в только что запущенной сессии включают его вместе:
+    // Claude Code получает одну просьбу, оба ждут её ответа.
+    const enable = controls.enableRemoteControl.bind(controls)
+    const url =
+      this.remoteUrl ??
+      (await (this.enablingRemoteControl ??= this.enableRemoteControl(enable).finally(() => {
+        this.enablingRemoteControl = null
+      })))
+    if (previousUrl === url) {
+      return
     }
     const foreign = this.sessionId
       ? await namesAnotherAccount(this.options.env, this.sessionId).catch(() => null)
       : null
     this.showCommandOutput(
-      `Remote Control is ${restored ? 'back on' : 'on'}. Open this chat in the Claude app on your ` +
-        `phone or at [${this.remoteUrl}](${this.remoteUrl}).` +
+      `Remote Control is ${previousUrl ? 'back on with a new link' : 'on'}. Open this chat in ` +
+        `the Claude app on your phone or at [${url}](${url}).` +
         (foreign
           ? ' Earlier messages stay on this computer: this chat was also used with another ' +
             'Claude account, and Claude Code does not share them. New messages sync both ways.'
@@ -732,12 +748,24 @@ class ClaudeSession implements AgentSession {
     )
   }
 
+  private async enableRemoteControl(
+    enable: NonNullable<AccountControls['enableRemoteControl']>
+  ): Promise<string> {
+    const response = await withTimeout(enable(true))
+    if (!response?.session_url) {
+      throw new Error('Remote Control did not start. It needs a Claude subscription.')
+    }
+    this.remoteUrl = response.session_url
+    this.events.remoteControlChanged(this.remoteUrl)
+    return this.remoteUrl
+  }
+
   /** Сессию перезапустили, а в чате был включён Remote Control: он включается снова. */
-  async restoreRemoteControl(): Promise<void> {
+  async restoreRemoteControl(previousUrl: string): Promise<void> {
     try {
-      await this.toggleRemoteControl(false, true)
+      await this.toggleRemoteControl(false, previousUrl)
     } catch (error) {
-      this.events.remoteControlChanged(false)
+      this.events.remoteControlChanged(null)
       this.reportError(`Remote Control did not turn back on. ${errorMessage(error)}`)
     }
   }
@@ -935,7 +963,7 @@ class ClaudeSession implements AgentSession {
     if (isBridgeState(raw)) {
       if (raw.state === 'failed' && this.remoteUrl) {
         this.remoteUrl = null
-        this.events.remoteControlChanged(false)
+        this.events.remoteControlChanged(null)
         this.showCommandOutput(
           `Remote Control stopped${raw.detail ? `: ${raw.detail}` : ''}. ` +
             'Run `/remote-control` to turn it on again.'
