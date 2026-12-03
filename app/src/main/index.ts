@@ -202,7 +202,7 @@ async function bootstrap(): Promise<void> {
         conversations.detachAccount(accountId)
         planLimits.forget(limitsKey(agent, accountId))
       },
-      onSignedIn: (agent) => conversations.accountSignedIn(agent)
+      onSignedIn: (agent, accountId) => conversations.accountSignedIn(agent, { account: accountId })
     },
     join(userData, ACCOUNTS_FILE_NAME),
     join(userData, ACCOUNTS_DIRECTORY_NAME)

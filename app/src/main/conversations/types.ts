@@ -90,6 +90,12 @@ export interface AgentSession {
    * не помечаются как `stoppable`.
    */
   stopTask?(taskId: string): Promise<void>
+  /**
+   * Просит агента прислать заново весь список фоновых задач (событием `backgroundTasks`):
+   * так видно, что задач, оставшихся в списке, у процесса уже нет. Нет метода — агент так
+   * не умеет. Вызывать, только когда агент свободен.
+   */
+  syncBackgroundTasks?(): Promise<void>
   /** Ответ пользователя на запрос агента — элемент ленты `approval` или `question` с этим `id`. */
   answer(itemId: string, answer: RequestAnswer): void
   /**

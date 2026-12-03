@@ -3400,8 +3400,9 @@ ul {
   }
 }
 
-/* Смена агента посреди чата: тихая строка по центру ленты. */
-.agent-switch {
+/* Смена агента посреди чата и фоновая задача, кончившаяся без агента: тихая строка по центру ленты. */
+.agent-switch,
+.background-ended {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -8359,6 +8360,17 @@ a.settings__button {
   font-size: var(--font-size-small);
   line-height: 1.4;
   color: var(--color-danger);
+}
+
+/* Задачу убрали без агента — он её уже не выполнял: короткая подсказка над списком. */
+.task-list__notice {
+  margin: 8px 12px 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: var(--font-size-small);
+  line-height: 1.4;
+  color: var(--color-text-muted);
+  background: var(--color-hover);
 }
 
 .task-list__error-icon {
