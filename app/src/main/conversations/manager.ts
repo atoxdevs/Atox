@@ -40,6 +40,7 @@ import { limitsKey } from '../../shared/accounts'
 import { errorMessage } from './display'
 import { forkNote, handoffMessage, withForkNote, type ForkOrigin } from './handoff'
 import { PromiseCache } from './promiseCache'
+import { LAUNCH_TIMEOUT_MS, withTimeout } from './timeout'
 import type { InFlightStore, InFlightTurn } from './inFlight'
 import type { DraftStore } from '../drafts'
 import {
@@ -1812,7 +1813,20 @@ export class ConversationManager {
    * Как запустить агента. `account` — дополнительный аккаунт, под которым он работает;
    * без него — основной, как в терминале.
    */
-  private async launch(
+  private launch(
+    agent: AgentId,
+    cwd: string,
+    chatId?: string,
+    account?: string
+  ): Promise<AgentLaunch> {
+    return withTimeout(
+      this.prepareLaunch(agent, cwd, chatId, account),
+      LAUNCH_TIMEOUT_MS,
+      'Atox could not start the agent in time. Send the message again.'
+    )
+  }
+
+  private async prepareLaunch(
     agent: AgentId,
     cwd: string,
     chatId?: string,

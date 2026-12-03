@@ -1,4 +1,5 @@
 import { app, net } from 'electron'
+import { httpRequest } from './httpRequest'
 
 /**
  * Куда стучаться, чтобы узнать, есть ли интернет. `net.isOnline()` видит только сетевой
@@ -25,23 +26,34 @@ export function hasNetwork(): Promise<boolean> {
   if (!net.isOnline()) {
     return Promise.resolve(false)
   }
+  if (probing) {
+    return probing
+  }
   const override = app.isPackaged ? undefined : process.env[DEV_PROBE_VARIABLE]
   const urls = override ? [override] : PROBE_URLS
-  probing ??= Promise.any(
+  // `httpRequest`, а не `net.fetch`: промис `net.fetch` на странный код ответа не завершается
+  // никогда, и проверка сети висела бы вечно — а с ней и все ходы, которые ждут сети.
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  // Срок на всю проверку, а не только на запросы: ответ «сети нет» приходит в любом случае.
+  const deadline = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort(new Error('The network check timed out'))
+      resolve(false)
+    }, PROBE_TIMEOUT_MS)
+  })
+  const answer = Promise.any(
     urls.map((url) =>
-      net.fetch(url, {
-        method: 'HEAD',
-        cache: 'no-store',
-        signal: AbortSignal.timeout(PROBE_TIMEOUT_MS)
-      })
+      httpRequest(url, { method: 'HEAD', cache: 'no-store', signal: controller.signal })
     )
+  ).then(
+    () => true,
+    () => false
   )
-    .then(
-      () => true,
-      () => false
-    )
-    .finally(() => {
-      probing = null
-    })
+  probing = Promise.race([answer, deadline]).finally(() => {
+    clearTimeout(timer)
+    controller.abort()
+    probing = null
+  })
   return probing
 }

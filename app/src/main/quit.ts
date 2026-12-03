@@ -1,6 +1,7 @@
 import { app, BrowserWindow } from 'electron'
 import type { ConversationManager } from './conversations/manager'
 import { confirm, describeWorkingAgents } from './dialogs'
+import { handleQuit } from './quitSequence'
 import type { TerminalManager } from './terminals'
 
 interface Flushable {
@@ -28,52 +29,22 @@ export function setupQuitHandling({
   terminals,
   stores
 }: QuitHandlingOptions): QuitHandling {
-  let quitConfirmed = false
-  let storesFlushed = false
   const cancelListeners = new Set<() => void>()
 
-  app.on('before-quit', (event) => {
-    if (!quitConfirmed) {
-      const working = conversations.runningChatIds().length
-      if (working > 0) {
-        event.preventDefault()
-        void confirmQuit(working).then((confirmed) => {
-          if (confirmed) {
-            quitConfirmed = true
-            app.quit()
-          } else {
-            cancelListeners.forEach((listener) => listener())
-          }
-        })
-        return
-      }
-      quitConfirmed = true
-    }
-    conversations.closeAll()
-    terminals.killAll()
-  })
-
-  // Выход откладывается, пока не допишутся изменения: последние из них приходят из окна,
-  // которое закрывается уже после начала выхода.
-  app.on('will-quit', (event) => {
-    if (storesFlushed) {
-      return
-    }
-    event.preventDefault()
-    void Promise.all(stores.map((store) => store.flush())).finally(() => {
-      storesFlushed = true
-      // Повторный выход — в следующем тике: пока Electron обрабатывает прерванный will-quit,
-      // app.quit() молча игнорируется, а запись могла завершиться ещё до конца обработки.
-      setImmediate(() => app.quit())
-    })
+  const { confirmQuit: quitNow } = handleQuit(app, {
+    working: () => conversations.runningChatIds().length,
+    confirm: confirmQuit,
+    cancelled: () => cancelListeners.forEach((listener) => listener()),
+    tearDown: () => {
+      conversations.closeAll()
+      terminals.killAll()
+    },
+    flush: () => Promise.all(stores.map((store) => store.flush())).then(() => undefined)
   })
 
   // Ctrl+C в терминале, из которого запущен Atox, и остановка процесса — явная команда выйти, без вопросов.
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-    process.on(signal, () => {
-      quitConfirmed = true
-      app.quit()
-    })
+    process.on(signal, quitNow)
   }
 
   return { onQuitCancelled: (listener) => cancelListeners.add(listener) }
