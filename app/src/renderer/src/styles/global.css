@@ -8549,3 +8549,14 @@ a.settings__button {
   font-size: var(--font-size-small);
   color: var(--color-danger, #d93f3f);
 }
+
+/* Состояние чатов свёрнутого проекта — у правого края строки, в той же колонке, что у чатов. */
+.row--project .row__main .row__label {
+  flex: 1;
+}
+
+.project-status {
+  display: flex;
+  margin-left: auto;
+  padding-left: var(--status-gap);
+}
