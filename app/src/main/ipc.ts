@@ -11,6 +11,7 @@ import {
 import { archivedChats, chatGroup } from '../shared/chats'
 import { isIntegrationKind } from '../shared/integrations'
 import type { Project } from '../shared/models'
+import type { DraftChanges } from '../shared/drafts'
 import type { AgentAccount } from '../shared/accounts'
 import type { PlanLimitsState } from '../shared/planLimits'
 import type { TokenSpendSummary } from '../shared/tokenSpend'
@@ -39,6 +40,7 @@ import type { TokenSpendLedger } from './tokenSpend'
 import { openFileLink } from './fileLinks'
 import { readImage, saveImageAs } from './images'
 import { savePastedImage } from './pastedImages'
+import type { DraftStore } from './drafts'
 import { pickFiles } from './pickedFiles'
 import type { BoardService } from './board/service'
 import type { CanvasService } from './canvas/service'
@@ -72,6 +74,7 @@ interface AppServices {
   githubAccounts: GitHubAccounts
   board: BoardService
   canvas: CanvasService
+  drafts: DraftStore
 }
 
 export function registerIpcHandlers({
@@ -94,7 +97,8 @@ export function registerIpcHandlers({
   tokenSpend,
   githubAccounts,
   board,
-  canvas
+  canvas,
+  drafts
 }: AppServices): void {
   const trackProjectBranches = () => void branches.track(store.list().map(({ path }) => path))
   trackProjectBranches()
@@ -484,6 +488,12 @@ export function registerIpcHandlers({
   ipcMain.handle(IpcChannel.FilesSavePastedImage, (_event, data: ArrayBuffer, type: string) =>
     savePastedImage(data, type)
   )
+  ipcMain.handle(IpcChannel.DraftsList, () => drafts.list())
+  ipcMain.on(IpcChannel.DraftsSave, (_event, changes: unknown) => {
+    if (typeof changes === 'object' && changes !== null) {
+      drafts.apply(changes as DraftChanges)
+    }
+  })
   ipcMain.handle(IpcChannel.FilesOpen, (_event, path: unknown, baseDirectory: unknown) =>
     openFileLink(String(path), typeof baseDirectory === 'string' ? baseDirectory : undefined)
   )

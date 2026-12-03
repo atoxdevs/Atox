@@ -1,4 +1,12 @@
-import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent
+} from 'react'
 import { ArrowUp, CircleAlert, FileText, LoaderCircle, Plus, Square, X } from 'lucide-react'
 import {
   isChatCommand,
@@ -22,7 +30,9 @@ import {
   type Attachment
 } from '../lib/attachments'
 import {
+  draftSelection,
   newPendingId,
+  setDraftSelection,
   updateDraft,
   useComposerDraft,
   type ComposerDraft
@@ -81,7 +91,7 @@ export const Composer = memo(function Composer({
   const { configureChat, removeChat } = useProjectsContext()
   const catalog = useAgentCatalog(chat.agent)
   // Черновик хранится вне компонента: выгруженный чат не теряет набранное.
-  const { text, attachments, pending, error } = useComposerDraft(chat.id)
+  const { text, attachments, pending, error, restored } = useComposerDraft(chat.id)
   const chatId = chat.id
   const loadContext = useCallback(() => atox.conversations.context(chatId), [chatId])
   const update = (change: (draft: ComposerDraft) => Partial<ComposerDraft>) =>
@@ -113,6 +123,24 @@ export const Composer = memo(function Composer({
   const [pickerRequest, setPickerRequest] = useState(0)
 
   useEffect(() => setActiveIndex(0), [commandQuery])
+
+  // Курсор встаёт туда, где был: при возврате в выгруженный чат и после перезапуска Atox.
+  useLayoutEffect(() => {
+    const input = inputRef.current
+    const selection = draftSelection(chatId)
+    if (!input || !selection) {
+      return
+    }
+    const length = input.value.length
+    input.setSelectionRange(Math.min(selection[0], length), Math.min(selection[1], length))
+  }, [chatId, restored])
+
+  const rememberSelection = () => {
+    const input = inputRef.current
+    if (input) {
+      setDraftSelection(chatId, input.selectionStart, input.selectionEnd)
+    }
+  }
 
   useEffect(() => {
     const input = inputRef.current
@@ -539,7 +567,11 @@ export const Composer = memo(function Composer({
           value={text}
           placeholder={running ? 'Send a follow-up' : 'Ask me anything'}
           spellCheck={false}
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => {
+            setText(event.target.value)
+            rememberSelection()
+          }}
+          onSelect={rememberSelection}
           onKeyDown={handleKeyDown}
         />
         <div className="composer__bar">

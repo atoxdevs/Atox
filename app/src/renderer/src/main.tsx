@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { IS_MAC } from '../../shared/platform'
 import { findSurface, type Settings } from '../../shared/settings'
 import { App } from './App'
+import { restoreSavedDrafts } from './lib/composerDrafts'
 import { trackWindowFocus } from './lib/windowFocus'
 import './styles/global.css'
 
@@ -24,6 +25,7 @@ const applyAppearance = ({ accent, surface }: Pick<Settings, 'accent' | 'surface
 applyAppearance(window.atox.settings.get())
 window.atox.settings.subscribe(applyAppearance)
 trackWindowFocus()
+restoreSavedDrafts()
 
 createRoot(container).render(
   <StrictMode>

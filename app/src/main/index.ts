@@ -20,6 +20,7 @@ import { createCodexDriver } from './conversations/codex'
 import { ConversationManager } from './conversations/manager'
 import { TranscriptStore } from './conversations/transcripts'
 import { InFlightStore } from './conversations/inFlight'
+import { DraftStore } from './drafts'
 import { hasNetwork } from './network'
 import { installDesktopEntry } from './desktopEntry'
 import { GitBranchTracker } from './gitBranches'
@@ -93,6 +94,7 @@ const ACCOUNTS_DIRECTORY_NAME = 'accounts'
 const TRANSCRIPTS_DIRECTORY_NAME = 'conversations'
 /** Какие чаты работали: после перезапуска Atox они продолжат сами. */
 const IN_FLIGHT_FILE_NAME = 'interrupted-turns.json'
+const DRAFTS_FILE_NAME = 'drafts.json'
 
 /** Собранная команда `atox` для агентов — рядом с main-процессом. */
 const CLI_SCRIPT = join('out', 'main', 'atox.js')
@@ -139,6 +141,10 @@ async function bootstrap(): Promise<void> {
   tokenSpend.onChange(broadcastTokenSpend)
   const transcripts = await TranscriptStore.open(join(userData, TRANSCRIPTS_DIRECTORY_NAME))
   const inFlight = await InFlightStore.load(join(userData, IN_FLIGHT_FILE_NAME))
+  const drafts = await DraftStore.load(
+    join(userData, DRAFTS_FILE_NAME),
+    (chatId) => Boolean(store.findChat(chatId) ?? store.findArchivedChat(chatId))
+  )
   const binDirectory = join(userData, 'bin')
   const cliPath = await installCli(
     binDirectory,
@@ -209,6 +215,7 @@ async function bootstrap(): Promise<void> {
     accounts,
     transcripts,
     inFlight,
+    drafts,
     environment: agentEnvironment,
     onEvent: (event) => {
       broadcastConversationEvent(event)
@@ -362,7 +369,8 @@ async function bootstrap(): Promise<void> {
     planLimits,
     accounts,
     tokenSpend,
-    canvas
+    canvas,
+    drafts
   })
   // Ветку могли сменить или создать репозиторий в другом приложении, пока окно было не в фокусе.
   app.on('browser-window-focus', () => void branches.refreshOnFocus())
@@ -405,8 +413,19 @@ async function bootstrap(): Promise<void> {
     conversations,
     terminals,
     stores: usageStats
-      ? [store, settings, conversations, board, canvas, tokenSpend, planLimits, accounts, usageStats]
-      : [store, settings, conversations, board, canvas, tokenSpend, planLimits, accounts]
+      ? [
+          store,
+          settings,
+          conversations,
+          drafts,
+          board,
+          canvas,
+          tokenSpend,
+          planLimits,
+          accounts,
+          usageStats
+        ]
+      : [store, settings, conversations, drafts, board, canvas, tokenSpend, planLimits, accounts]
   })
   if (updater) {
     quitHandling.onQuitCancelled(() => updater.cancelRelaunch())

@@ -40,7 +40,9 @@ import { limitsKey } from '../../shared/accounts'
 import { errorMessage } from './display'
 import { forkNote, handoffMessage, withForkNote, type ForkOrigin } from './handoff'
 import { PromiseCache } from './promiseCache'
+import { LAUNCH_TIMEOUT_MS, withTimeout } from './timeout'
 import type { InFlightStore, InFlightTurn } from './inFlight'
+import type { DraftStore } from '../drafts'
 import {
   CONTINUE_PROMPT,
   NETWORK_CHECK_INTERVAL_MS,
@@ -211,6 +213,8 @@ export interface ConversationServices {
   transcripts: TranscriptStore
   /** Какие чаты посреди работы: после перезапуска Atox они продолжат её сами. */
   inFlight: InFlightStore
+  /** Неотправленные сообщения чатов: удаляются вместе с чатом. */
+  drafts?: Pick<DraftStore, 'delete'>
   /** Окружение процесса агента; с `chatId` — с переменными для команды `atox` этого чата. */
   environment(chatId?: string): Promise<Record<string, string>>
   onEvent(event: ConversationEvent): void
@@ -774,6 +778,7 @@ export class ConversationManager {
   /** Чат удалён: агент останавливается, лента стирается. */
   async remove(chatId: string): Promise<void> {
     this.forgetInFlight(chatId)
+    this.services.drafts?.delete(chatId)
     const conversation = await this.conversations.get(chatId)?.catch(() => null)
     this.conversations.delete(chatId)
     this.loaded.delete(chatId)
@@ -1808,7 +1813,20 @@ export class ConversationManager {
    * Как запустить агента. `account` — дополнительный аккаунт, под которым он работает;
    * без него — основной, как в терминале.
    */
-  private async launch(
+  private launch(
+    agent: AgentId,
+    cwd: string,
+    chatId?: string,
+    account?: string
+  ): Promise<AgentLaunch> {
+    return withTimeout(
+      this.prepareLaunch(agent, cwd, chatId, account),
+      LAUNCH_TIMEOUT_MS,
+      'Atox could not start the agent in time. Send the message again.'
+    )
+  }
+
+  private async prepareLaunch(
     agent: AgentId,
     cwd: string,
     chatId?: string,
