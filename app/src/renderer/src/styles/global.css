@@ -3411,6 +3411,20 @@ ul {
   color: var(--color-text-muted);
 }
 
+.background-restart {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-size-small);
+  color: var(--color-text-muted);
+}
+
+.background-restart .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
 .agent-switch__icon {
   width: var(--agent-icon-size);
   height: var(--agent-icon-size);

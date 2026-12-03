@@ -9,11 +9,29 @@ export interface QuitApp {
   quit(): void
 }
 
+/** Что остановит выход. */
+export interface QuitWork {
+  /** Сколько чатов сейчас работает. */
+  chats: number
+  /** Сколько фоновых задач агентов идёт: выход их остановит, а после запуска агенты их перезапустят. */
+  backgroundJobs: number
+}
+
+/** Описание фоновых задач в окне подтверждения выхода; пустая строка — их нет. */
+export function describeBackgroundJobs(count: number): string {
+  if (count === 0) {
+    return ''
+  }
+  return count === 1
+    ? '1 background job will be stopped and restarted after relaunch.'
+    : `${count} background jobs will be stopped and restarted after relaunch.`
+}
+
 export interface QuitSteps {
-  /** Сколько чатов сейчас работает: если хоть один, выход нужно подтвердить. */
-  working(): number
+  /** Что сейчас работает: если хоть что-то, выход нужно подтвердить. */
+  working(): QuitWork
   /** Спрашивает, выходить ли; `true` — пользователь подтвердил. */
-  confirm(working: number): Promise<boolean>
+  confirm(working: QuitWork): Promise<boolean>
   /** Пользователь отказался выходить в окне подтверждения. */
   cancelled(): void
   /** Останавливает агентов и терминалы. После этого Atox уже не работает — только выходит. */
@@ -52,7 +70,7 @@ export function handleQuit(
       return
     }
     const working = steps.working()
-    if (working === 0) {
+    if (working.chats === 0 && working.backgroundJobs === 0) {
       quitConfirmed = true
       return
     }

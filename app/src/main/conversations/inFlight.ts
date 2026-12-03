@@ -1,4 +1,5 @@
 import { isAgentId } from '../../shared/agents'
+import type { BackgroundTaskKind } from '../../shared/conversation'
 import { JsonFileWriter, readVersionedJson } from '../jsonFile'
 import { runningAgentProcesses, stopLeftoverAgents, type AgentProcess } from './agentProcesses'
 import type { QueuedMessage } from './transcripts'
@@ -21,20 +22,40 @@ export interface InFlightTurn {
   answered: boolean
 }
 
+/**
+ * Фоновая задача агента, которую остановит закрытие Atox, если бы оно случилось сейчас: после
+ * следующего запуска агент получит просьбу запустить нужные из них снова.
+ */
+export interface SavedBackgroundJob {
+  id: string
+  kind: BackgroundTaskKind
+  description: string
+  /** Команда задачи; нет — агент её не сообщил (например, у помощника). */
+  command?: string
+  /** Папка, в которой работал агент. */
+  cwd: string
+  /** Когда задача запущена, мс с начала эпохи. */
+  startedAt: number
+}
+
 interface InFlightFile {
   version: typeof IN_FLIGHT_VERSION
   chats: Record<string, InFlightTurn>
+  /** Фоновые задачи агентов по чатам. */
+  background?: Record<string, SavedBackgroundJob[]>
   /** Процессы агентов этого запуска Atox: если он упадёт, их остановит следующий. */
   agents?: AgentProcess[]
 }
 
 /**
- * Какие чаты сейчас посреди работы — маленький отдельный файл. Он переписывается, только когда
- * ход начинается, агент начинает отвечать или ход кончается, поэтому и при жёстком завершении
- * Atox (сбой, `kill -9`, выключение) на диске остаётся, что продолжать.
+ * Какие чаты сейчас посреди работы и какие фоновые задачи идут у агентов — маленький отдельный
+ * файл. Он переписывается, только когда ход начинается, агент начинает отвечать, ход кончается
+ * или меняется список фоновых задач, поэтому и при жёстком завершении Atox (сбой, `kill -9`,
+ * выключение) на диске остаётся, что продолжать.
  */
 export class InFlightStore {
   private readonly chats = new Map<string, InFlightTurn>()
+  private readonly background = new Map<string, SavedBackgroundJob[]>()
   private agents: AgentProcess[] = []
   private scanTimer: ReturnType<typeof setTimeout> | null = null
   private readonly writer: JsonFileWriter
@@ -56,6 +77,12 @@ export class InFlightStore {
     for (const [chatId, entry] of Object.entries(data?.chats ?? {})) {
       if (isInFlightTurn(entry)) {
         store.chats.set(chatId, entry)
+      }
+    }
+    for (const [chatId, jobs] of Object.entries(data?.background ?? {})) {
+      const valid = Array.isArray(jobs) ? jobs.filter(isSavedBackgroundJob) : []
+      if (valid.length > 0) {
+        store.background.set(chatId, valid)
       }
     }
     store.agents = Array.isArray(data?.agents) ? data.agents.filter(isAgentProcess) : []
@@ -80,6 +107,31 @@ export class InFlightStore {
   /** Что было посреди работы при прошлом закрытии Atox. */
   entries(): [string, InFlightTurn][] {
     return [...this.chats.entries()]
+  }
+
+  /** Фоновые задачи, которые шли при прошлом закрытии Atox. */
+  backgroundEntries(): [string, SavedBackgroundJob[]][] {
+    return [...this.background.entries()]
+  }
+
+  /** Фоновые задачи чата сейчас; пустой список — ни одной. */
+  setBackground(chatId: string, jobs: SavedBackgroundJob[]): void {
+    if (this.frozen) {
+      return
+    }
+    const current = this.background.get(chatId) ?? []
+    if (
+      current.length === jobs.length &&
+      current.every((job, index) => sameJob(job, jobs[index]!))
+    ) {
+      return
+    }
+    if (jobs.length > 0) {
+      this.background.set(chatId, jobs)
+    } else {
+      this.background.delete(chatId)
+    }
+    this.save()
   }
 
   set(chatId: string, entry: InFlightTurn): void {
@@ -149,10 +201,36 @@ export class InFlightStore {
     const data: InFlightFile = {
       version: IN_FLIGHT_VERSION,
       chats: Object.fromEntries(this.chats),
+      ...(this.background.size > 0 && { background: Object.fromEntries(this.background) }),
       agents: this.agents
     }
     this.writer.write(data)
   }
+}
+
+function sameJob(a: SavedBackgroundJob, b: SavedBackgroundJob): boolean {
+  return (
+    a.id === b.id &&
+    a.kind === b.kind &&
+    a.description === b.description &&
+    a.command === b.command &&
+    a.cwd === b.cwd &&
+    a.startedAt === b.startedAt
+  )
+}
+
+function isSavedBackgroundJob(value: unknown): value is SavedBackgroundJob {
+  const job = value as Partial<SavedBackgroundJob> | null
+  return (
+    typeof job === 'object' &&
+    job !== null &&
+    typeof job.id === 'string' &&
+    typeof job.kind === 'string' &&
+    typeof job.description === 'string' &&
+    (job.command === undefined || typeof job.command === 'string') &&
+    typeof job.cwd === 'string' &&
+    typeof job.startedAt === 'number'
+  )
 }
 
 function sameProcesses(a: readonly AgentProcess[], b: readonly AgentProcess[]): boolean {
