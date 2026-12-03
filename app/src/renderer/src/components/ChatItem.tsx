@@ -263,6 +263,15 @@ function ChatRow({
   ) : (
     <span className="row__label">{chat.title}</span>
   )
+  const pinnedTitle =
+    !compact && chat.pinned ? (
+      <span className="pinned-title">
+        <Pin className="pin-mark" aria-label="Pinned" />
+        {title}
+      </span>
+    ) : (
+      title
+    )
 
   // Состояние чата — кружок у правого края; у форка и помощника — значок, а пока они заняты, их индикатор.
   const content = (
@@ -278,8 +287,7 @@ function ChatRow({
           </NestedChatIndicator>
         </span>
       )}
-      {title}
-      {!compact && chat.pinned && <Pin className="pin-mark" aria-label="Pinned" />}
+      {pinnedTitle}
       {!compact && <ChatActivityStatus chatId={chat.id} workerChatIds={workerChatIds} />}
     </span>
   )
