@@ -3,6 +3,7 @@ import type { AgentAccount } from './accounts'
 import type { AgentCliStatus } from './agentCli'
 import type { AgentId } from './agents'
 import type { MessageAttachments, PickedFile } from './attachments'
+import type { DraftChanges, SavedDraft } from './drafts'
 import type {
   AvailableRepository,
   BoardColumn,
@@ -228,6 +229,12 @@ export interface AtoxApi {
      * `baseDirectory`. Программы и скрипты не запускаются, а показываются в файловом менеджере.
      */
     open(path: string, baseDirectory?: string): Promise<void>
+  }
+  drafts: {
+    /** Неотправленные сообщения чатов, сохранённые до перезапуска Atox. */
+    list(): Promise<Record<string, SavedDraft>>
+    /** Сохраняет изменения черновиков; доходит и из закрывающегося окна. */
+    save(changes: DraftChanges): void
   }
   links: {
     /**
@@ -532,6 +539,8 @@ export const IpcChannel = {
   FilesSavePastedImage: 'files:save-pasted-image',
   FilesPick: 'files:pick',
   FilesOpen: 'files:open',
+  DraftsList: 'drafts:list',
+  DraftsSave: 'drafts:save',
   LinksPreview: 'links:preview',
   ImagesRead: 'images:read',
   ImagesSaveAs: 'images:save-as',
