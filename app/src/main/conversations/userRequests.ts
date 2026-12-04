@@ -49,6 +49,11 @@ export class UserRequests {
   }
 
   /** Агента остановили или он завершился: ждать ответов больше незачем. */
+  /** Агент ждёт ответа пользователя хотя бы на один запрос. */
+  hasPending(): boolean {
+    return this.pending.size > 0
+  }
+
   cancelAll(): void {
     for (const finish of [...this.pending.values()]) {
       finish(null)

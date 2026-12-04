@@ -56,6 +56,8 @@ interface ChatItemProps {
   pinEnd?: boolean
 }
 
+const NO_CHAT_IDS: readonly string[] = []
+
 /**
  * Чат в списке проекта. Если его агент запустил помощников, чат становится карточкой:
  * под ним сворачиваемая строка «N agents» и компактные строки помощников.
@@ -77,6 +79,9 @@ export const ChatItem = memo(function ChatItem({
   const { itemProps, handleProps } = useSortableItem(chat.id, renaming)
   const hasWorkers = workers.length > 0
   const workerChatIds = useMemo(() => workers.map(({ id }) => id), [workers])
+  // Развёрнутые форки и помощники показывают своё состояние сами: у чата — только его собственное,
+  // иначе он «работает», пока работает его форк. Свёрнутые — их состояние видно на самом чате.
+  const statusChatIds = workersExpanded ? NO_CHAT_IDS : workerChatIds
   const rowSelection = (rowChatId: string): RowSelection => {
     const visible = visibleChatIds.includes(rowChatId)
     return {
@@ -91,7 +96,7 @@ export const ChatItem = memo(function ChatItem({
       <ChatRow
         chat={chat}
         {...rowSelection(chat.id)}
-        workerChatIds={workerChatIds}
+        workerChatIds={statusChatIds}
         canMoveUp={canMoveUp}
         canMoveDown={canMoveDown}
         renaming={renaming}
@@ -263,6 +268,15 @@ function ChatRow({
   ) : (
     <span className="row__label">{chat.title}</span>
   )
+  const pinnedTitle =
+    !compact && chat.pinned ? (
+      <span className="pinned-title">
+        <Pin className="pin-mark" aria-label="Pinned" />
+        {title}
+      </span>
+    ) : (
+      title
+    )
 
   // Состояние чата — кружок у правого края; у форка и помощника — значок, а пока они заняты, их индикатор.
   const content = (
@@ -278,8 +292,7 @@ function ChatRow({
           </NestedChatIndicator>
         </span>
       )}
-      {title}
-      {!compact && chat.pinned && <Pin className="pin-mark" aria-label="Pinned" />}
+      {pinnedTitle}
       {!compact && <ChatActivityStatus chatId={chat.id} workerChatIds={workerChatIds} />}
     </span>
   )

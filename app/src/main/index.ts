@@ -201,8 +201,11 @@ async function bootstrap(): Promise<void> {
       onRemoving: (agent, accountId) => {
         conversations.detachAccount(accountId)
         planLimits.forget(limitsKey(agent, accountId))
+        if (settings.get().claudeChromeAccount === accountId) {
+          settings.update({ claudeChromeAccount: null })
+        }
       },
-      onSignedIn: (agent) => conversations.accountSignedIn(agent)
+      onSignedIn: (agent, accountId) => conversations.accountSignedIn(agent, { account: accountId })
     },
     join(userData, ACCOUNTS_FILE_NAME),
     join(userData, ACCOUNTS_DIRECTORY_NAME)
@@ -216,6 +219,7 @@ async function bootstrap(): Promise<void> {
     transcripts,
     inFlight,
     drafts,
+    chromeAccount: () => settings.get().claudeChromeAccount,
     environment: agentEnvironment,
     onEvent: (event) => {
       broadcastConversationEvent(event)
@@ -333,6 +337,13 @@ async function bootstrap(): Promise<void> {
     join(userData, BOARD_FILE_NAME)
   )
   settings.onChange(() => board?.onSettingsChanged())
+  let chromeAccount = settings.get().claudeChromeAccount
+  settings.onChange(({ claudeChromeAccount }) => {
+    if (claudeChromeAccount !== chromeAccount) {
+      chromeAccount = claudeChromeAccount
+      conversations.chromeAccountChanged()
+    }
+  })
   const repository = new RepositoryReader(shell, githubAccounts)
   const agentCli = new AgentCliService(agents, shell, {
     onChange: broadcastAgentCli,

@@ -204,6 +204,12 @@ export type TimelineItem =
        * не продолжал — работу продолжает исходный чат.
        */
       stoppedAtFork?: boolean
+      /**
+       * Сообщение отправил сам Atox, а не пользователь: `background-restart` — просьба
+       * перезапустить фоновые задачи, которые остановил перезапуск Atox. В ленте вместо текста
+       * — строка о перезапуске задач.
+       */
+      automatic?: 'background-restart'
     }
   | {
       kind: 'assistant'
@@ -299,6 +305,22 @@ export type TimelineItem =
     }
   /** Сообщения в чате начал получать другой агент — строка перед первым из них. */
   | { kind: 'agent-switch'; id: string; agent: AgentId }
+  /**
+   * Фоновая задача пропала из списка без подтверждения агента: её процесс закончился или
+   * агент о ней больше не знает. Строка в ленте объясняет, куда она делась.
+   */
+  | {
+      kind: 'background-ended'
+      id: string
+      /** Описание задачи, как в панели фоновых задач. */
+      description: string
+      reason: BackgroundEndReason
+    }
+  /**
+   * Atox перезапустился, пока у агента шли фоновые задачи, и попросил агента запустить нужные
+   * из них снова. `tasks` — описания задач, как в панели фоновых задач.
+   */
+  | { kind: 'background-restart'; id: string; tasks: string[] }
   | {
       /** Картинка, которую нарисовал агент. */
       kind: 'image'
@@ -351,12 +373,30 @@ export type BackgroundTaskKind = 'shell' | 'agent' | 'monitor' | 'workflow' | 'o
  * Работа, которую агент оставил идти в фоне: команда, помощник, слежение за событием. Его ход
  * может закончиться раньше неё — тогда агент вернётся к разговору, когда она завершится.
  */
+/**
+ * Почему фоновая задача пропала без подтверждения агента: `session-ended` — процесс агента,
+ * в котором она шла, закрылся или его сменил новый; `lost` — агент больше о ней не знает
+ * (её остановили, а агент не подтвердил, или она кончилась, а сообщение потерялось).
+ */
+export type BackgroundEndReason = 'session-ended' | 'lost'
+
+/**
+ * Чем кончилась просьба остановить фоновую задачу: `stopped` — агент её остановил;
+ * `removed` — агент её уже не выполнял или не ответил, и Atox убрал её из списка сам;
+ * `running` — агент подтвердил, что задача всё ещё идёт.
+ */
+export type StopTaskResult = 'stopped' | 'removed' | 'running'
+
 export interface BackgroundTask {
   id: string
   kind: BackgroundTaskKind
   description: string
   /** Агент умеет остановить именно эту задачу; нет — кнопки «стоп» у неё не будет. */
   stoppable?: boolean
+  /** Команда задачи (`Bash` в фоне, `Monitor`), если агент её сообщил. */
+  command?: string
+  /** Когда задача запущена, мс с начала эпохи. */
+  startedAt?: number
 }
 
 export interface ConversationSnapshot {

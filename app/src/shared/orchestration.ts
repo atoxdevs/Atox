@@ -111,6 +111,15 @@ export interface OrchestrationMethods {
    * работал; `queued` — сколько сообщений ждёт: следующее он возьмёт сразу.
    */
   interrupt: { params: { chatId: string }; result: { interrupted: boolean; queued: number } }
+  /**
+   * Ответвляет чат вызывающего агента или, с `chatId`, его помощника: копия разговора в новом
+   * чате под исходным. `message` уходит ответвлению первым сообщением. `asWorker` — ответвление
+   * становится помощником вызывающего, иначе это самостоятельный чат.
+   */
+  fork: {
+    params: { chatId?: string; message?: string; title?: string; asWorker?: boolean }
+    result: { chatId: string; title: string; worker: boolean }
+  }
   /** Останавливает помощников и убирает их чаты из списка. */
   remove: { params: { chatIds: string[] }; result: { removed: string[] } }
   /**

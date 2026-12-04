@@ -152,8 +152,14 @@ export const Timeline = memo(function Timeline({
   )
 })
 
-/** Сообщение пользователя в ленте. */
+/**
+ * Сообщение пользователя в ленте. Сообщение, которое отправил сам Atox (просьба перезапустить
+ * фоновые задачи), не показывается: о нём говорит строка под ним.
+ */
 function UserMessageView({ item }: { item: UserItem }) {
+  if (item.automatic) {
+    return null
+  }
   return (
     <div
       className="user-message"
@@ -651,6 +657,26 @@ function TimelineEntry({ chatId, item }: { chatId: string; item: TimelineItem })
         <div className="agent-switch">
           <AgentIcon agent={item.agent} className="agent-switch__icon" />
           Switched to {findAgent(item.agent)?.name ?? item.agent}
+        </div>
+      )
+    case 'background-restart':
+      return (
+        <div className="background-restart" role="status">
+          <RotateCw className="icon" aria-hidden />
+          <span>
+            Restarting background jobs after Atox restart
+            {item.tasks.length > 0 && (
+              <>: {item.tasks.join(', ')}</>
+            )}
+          </span>
+        </div>
+      )
+    case 'background-ended':
+      return (
+        <div className="background-ended" role="status">
+          {item.reason === 'session-ended'
+            ? `Background task “${item.description}” ended with the agent session`
+            : `Background task “${item.description}” is no longer running`}
         </div>
       )
     case 'user':

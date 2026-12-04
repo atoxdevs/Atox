@@ -23,6 +23,11 @@ export interface AgentLaunch {
   env: Record<string, string>
   /** Папка, в которой работает агент. */
   cwd: string
+  /**
+   * Окружение, с которым запускается Claude in Chrome, когда для Chrome выбран другой
+   * аккаунт, чем у чата; нет — Chrome работает под аккаунтом чата.
+   */
+  chromeEnv?: Record<string, string>
 }
 
 export interface SessionOptions extends AgentLaunch {
@@ -90,6 +95,12 @@ export interface AgentSession {
    * не помечаются как `stoppable`.
    */
   stopTask?(taskId: string): Promise<void>
+  /**
+   * Просит агента прислать заново весь список фоновых задач (событием `backgroundTasks`):
+   * так видно, что задач, оставшихся в списке, у процесса уже нет. Нет метода — агент так
+   * не умеет. Вызывать, только когда агент свободен.
+   */
+  syncBackgroundTasks?(): Promise<void>
   /** Ответ пользователя на запрос агента — элемент ленты `approval` или `question` с этим `id`. */
   answer(itemId: string, answer: RequestAnswer): void
   /**

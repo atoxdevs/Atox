@@ -22,6 +22,7 @@ import {
 } from '@anthropic-ai/claude-agent-sdk'
 import {
   limitOutput,
+  type BackgroundTask,
   type BackgroundTaskKind,
   type ApprovalField,
   type InputField,
@@ -36,6 +37,7 @@ import type { AccountIdentity } from '../../shared/accounts'
 import { AsyncQueue } from './asyncQueue'
 import { isAuthError } from './authErrors'
 import { toCatalog } from './claudeCatalog'
+import { claudeChrome, type ClaudeChrome } from './claudeChrome'
 import { readClaudeCommandFiles } from './claudeCommandFiles'
 import { readClaudeMcpServers, readClaudePlugins, readClaudeSkills } from './claudeIntegrations'
 import { namesAnotherAccount, remoteMessageText } from './claudeRemoteControl'
@@ -523,6 +525,27 @@ async function withIdleSession<T>(
   }
 }
 
+/** Сколько последних вызовов `Bash` и `Monitor` помнить, пока не известно, какой из них ушёл в фон. */
+const BACKGROUND_CALLS_LIMIT = 50
+
+/**
+ * Команда вызова, который может уйти в фон: `Bash` (с `run_in_background` или отправленный в фон
+ * позже) и `Monitor`. По ней агент запустит задачу заново после перезапуска Atox.
+ */
+function backgroundCommand(name: string, input: unknown): string | undefined {
+  if (typeof input !== 'object' || input === null) {
+    return undefined
+  }
+  const { command, ws } = input as { command?: unknown; ws?: { url?: unknown } }
+  if ((name === 'Bash' || name === 'Monitor') && typeof command === 'string' && command.trim()) {
+    return command
+  }
+  if (name === 'Monitor' && typeof ws?.url === 'string') {
+    return `WebSocket ${ws.url}`
+  }
+  return undefined
+}
+
 /** Вид фоновой задачи по `task_type` Claude Code: `local_bash`, `local_agent`, `local_workflow`, мониторы. */
 function backgroundTaskKind(taskType: string): BackgroundTaskKind {
   if (taskType === 'local_bash') {
@@ -565,6 +588,12 @@ class ClaudeSession implements AgentSession {
   private readonly session: Query
   /** Вызовы инструментов по `tool_use_id`: их результат приходит отдельным сообщением. */
   private readonly tools = new Map<string, ToolItem>()
+  /** Команды недавних вызовов `Bash` и `Monitor` по `tool_use_id`: какой из них ушёл в фон, скажет `task_started`. */
+  private readonly backgroundCalls = new Map<string, string>()
+  /** Команда и время запуска фоновых задач по `task_id`. */
+  private readonly taskDetails = new Map<string, { command?: string; startedAt: number }>()
+  /** Последний список фоновых задач: его присылают заново, когда о задаче стало известно больше. */
+  private backgroundTasks: Omit<BackgroundTask, 'command' | 'startedAt'>[] = []
   /** Разрешения, вопросы и формы, на которые пользователь ещё не ответил. */
   private readonly requests: UserRequests
   /**
@@ -588,13 +617,16 @@ class ClaudeSession implements AgentSession {
   private compaction: CompactionItem | null = null
   /** Токены ответа на текущее сообщение: законченные сообщения модели и то, что пишется сейчас. */
   private readonly turnTokens = { finished: 0, message: 0, estimate: 0, reported: 0 }
+  /** Claude in Chrome под аккаунтом, выбранным для Chrome; `null` — Chrome чата под его аккаунтом. */
+  private readonly chrome: ClaudeChrome | null
 
   constructor(
     private readonly options: SessionOptions,
     private readonly events: SessionEvents
   ) {
-    const { sessionId, selection } = options
+    const { sessionId, selection, chromeEnv } = options
     this.requests = new UserRequests(events)
+    this.chrome = chromeEnv ? claudeChrome(options.executable, chromeEnv) : null
     this.session = query({
       prompt: this.input,
       options: {
@@ -617,10 +649,12 @@ class ClaudeSession implements AgentSession {
         // чата обрывает только ход и задачи не трогает. Без кнопки флаг включать нельзя:
         // зависшую задачу было бы нечем остановить.
         perTaskStopAffordance: true,
+        ...(this.chrome && { mcpServers: { [this.chrome.server.name]: this.chrome.server } }),
         extraArgs: {
           // Claude in Chrome: через SDK Claude Code поднимает его только с этим флагом. Нет
           // расширения или вход не через claude.ai — инструменты браузера просто не появятся.
-          chrome: null,
+          // Для Chrome выбран другой аккаунт — сервер уже передан выше, свой не нужен.
+          ...(!this.chrome && { chrome: null }),
           // Сообщения, пришедшие не от Atox (с телефона через Remote Control), Claude Code
           // возвращает повтором: так они видны в ленте. Свои повторы Atox узнаёт по `uuid`.
           'replay-user-messages': null
@@ -811,6 +845,18 @@ class ClaudeSession implements AgentSession {
     await this.session.stopTask(taskId)
   }
 
+  /**
+   * Повторный `initialize`: в ответ Claude Code сразу присылает `background_tasks_changed` со
+   * всеми живыми задачами процесса, даже пустой. Пока агент ждёт ответа пользователя, запрос
+   * не повторяется: Claude Code прислал бы те же разрешения заново.
+   */
+  async syncBackgroundTasks(): Promise<void> {
+    if (this.requests.hasPending()) {
+      return
+    }
+    await this.session.reinitialize()
+  }
+
   answer(itemId: string, answer: RequestAnswer): void {
     this.requests.answer(itemId, answer)
   }
@@ -827,6 +873,7 @@ class ClaudeSession implements AgentSession {
     this.requests.cancelAll()
     this.input.end()
     this.session.close()
+    void this.chrome?.close()
   }
 
   /** Вызов, о котором Claude Code спрашивает пользователя: вопросы, план или разрешение. */
@@ -924,6 +971,7 @@ class ClaudeSession implements AgentSession {
       this.reportError(errorMessage(error))
     } finally {
       this.requests.cancelAll()
+      void this.chrome?.close()
       this.events.closed()
     }
   }
@@ -1043,16 +1091,17 @@ class ClaudeSession implements AgentSession {
           })
         } else if (message.subtype === 'background_tasks_changed') {
           // Служебные задачи (наблюдатели за обновлениями) работой агента не считаются.
-          this.events.backgroundTasks(
-            message.tasks
-              .filter(({ ambient }) => !ambient)
-              .map(({ task_id, task_type, description }) => ({
-                id: task_id,
-                kind: backgroundTaskKind(task_type),
-                description,
-                stoppable: true
-              }))
-          )
+          this.backgroundTasks = message.tasks
+            .filter(({ ambient }) => !ambient)
+            .map(({ task_id, task_type, description }) => ({
+              id: task_id,
+              kind: backgroundTaskKind(task_type),
+              description,
+              stoppable: true
+            }))
+          this.reportBackgroundTasks()
+        } else if (message.subtype === 'task_started') {
+          this.noteTaskStarted(message.task_id, message.tool_use_id)
         } else if (message.subtype === 'status') {
           this.handleCompactionStatus(message)
         } else if (message.subtype === 'compact_boundary') {
@@ -1289,11 +1338,65 @@ class ClaudeSession implements AgentSession {
             status: 'running'
           }
           this.tools.set(block.id, item)
+          this.noteBackgroundCall(block.id, block.name, block.input)
           this.events.item(item)
           break
         }
       }
     }
+  }
+
+  /** Запоминает команду вызова, который может уйти в фон. */
+  private noteBackgroundCall(toolUseId: string, name: string, input: unknown): void {
+    const command = backgroundCommand(name, input)
+    if (!command) {
+      return
+    }
+    this.backgroundCalls.set(toolUseId, command)
+    if (this.backgroundCalls.size > BACKGROUND_CALLS_LIMIT) {
+      const oldest = this.backgroundCalls.keys().next().value
+      if (oldest !== undefined) {
+        this.backgroundCalls.delete(oldest)
+      }
+    }
+  }
+
+  /**
+   * Задача запущена: её команда — у вызова, который её начал. Список задач мог прийти раньше
+   * `task_started` — тогда его присылают заново, уже с командой.
+   */
+  private noteTaskStarted(taskId: string, toolUseId: string | undefined): void {
+    const command = toolUseId ? this.backgroundCalls.get(toolUseId) : undefined
+    if (toolUseId) {
+      this.backgroundCalls.delete(toolUseId)
+    }
+    const startedAt = this.taskDetails.get(taskId)?.startedAt ?? Date.now()
+    this.taskDetails.set(taskId, { ...(command && { command }), startedAt })
+    if (command && this.backgroundTasks.some(({ id }) => id === taskId)) {
+      this.reportBackgroundTasks()
+    }
+  }
+
+  /** Список фоновых задач с их командами и временем запуска. */
+  private reportBackgroundTasks(): void {
+    const now = Date.now()
+    const live = new Set(this.backgroundTasks.map(({ id }) => id))
+    for (const taskId of this.taskDetails.keys()) {
+      // Задачи, о которых пока знает только `task_started`, тоже помнятся: список придёт следом.
+      if (!live.has(taskId) && now - this.taskDetails.get(taskId)!.startedAt > 60_000) {
+        this.taskDetails.delete(taskId)
+      }
+    }
+    this.events.backgroundTasks(
+      this.backgroundTasks.map((task) => {
+        let details = this.taskDetails.get(task.id)
+        if (!details) {
+          details = { startedAt: now }
+          this.taskDetails.set(task.id, details)
+        }
+        return { ...task, ...details }
+      })
+    )
   }
 
   private handleToolResults(

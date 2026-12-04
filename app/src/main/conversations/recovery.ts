@@ -54,6 +54,85 @@ export function restartResendPrompt(message: string): string {
   )
 }
 
+/** Фоновая задача, которую остановил перезапуск Atox, — как её видит агент в просьбе перезапустить. */
+export interface StoppedBackgroundJob {
+  kind: string
+  description: string
+  command?: string
+  cwd: string
+  startedAt: number
+}
+
+/** Чем задача была запущена, если не командой в фоне: так агент запустит её тем же. */
+const JOB_TOOLS: Record<string, string> = { monitor: 'Monitor', agent: 'subagent', workflow: 'workflow' }
+
+function formatStartTime(startedAt: number, now: number): string {
+  const date = new Date(startedAt)
+  const time = date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+  if (new Date(now).toDateString() === date.toDateString()) {
+    return time
+  }
+  return `${date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}, ${time}`
+}
+
+/**
+ * Просьба к агенту после перезапуска Atox: его фоновые задачи остановлены, и запустить нужные
+ * из них снова может только он — он знает, зачем они шли и что с ними делать дальше.
+ */
+export function backgroundRestartPrompt(
+  jobs: readonly StoppedBackgroundJob[],
+  now = Date.now()
+): string {
+  const directories = new Set(jobs.map(({ cwd }) => cwd))
+  const shared = directories.size === 1 ? [...directories][0] : undefined
+  const lines = jobs.map(({ kind, description, command, cwd, startedAt }) => {
+    const details = [`started ${formatStartTime(startedAt, now)}`]
+    const tool = JOB_TOOLS[kind]
+    if (tool) {
+      details.unshift(tool)
+    }
+    if (!shared) {
+      details.push(`in ${cwd}`)
+    }
+    const title = description.trim() || 'Background task'
+    const script = command?.trim()
+    if (script?.includes('\n')) {
+      return `• ${title} (${details.join(', ')}):\n\`\`\`\n${script}\n\`\`\``
+    }
+    return `• ${title}${script ? ` — \`${script}\`` : ''} (${details.join(', ')})`
+  })
+  return (
+    'Atox restarted and your background jobs were stopped' +
+    (shared ? ` (working directory ${shared})` : '') +
+    ':\n' +
+    lines.join('\n') +
+    '\n\nRestart the ones that are still needed (with run_in_background, as before): a job that ' +
+    'was cut off before it finished usually still is. First check whether any already produced ' +
+    'their results (output files, CI status), then continue what you were doing. If none is ' +
+    'still needed, just say so briefly.'
+  )
+}
+
+/** То же сообщением от Atox, когда агент ничего не делал: оно уходит отдельным ходом. */
+export function backgroundRestartMessage(
+  jobs: readonly StoppedBackgroundJob[],
+  now = Date.now()
+): string {
+  return `[Atox] ${backgroundRestartPrompt(jobs, now)}`
+}
+
+/**
+ * Просьба перезапустить фоновые задачи вместе с тем, что агент получает, продолжая оборванный
+ * ход: одно сообщение, а не два подряд.
+ */
+export function withBackgroundRestart(
+  text: string,
+  jobs: readonly StoppedBackgroundJob[],
+  now = Date.now()
+): string {
+  return `${backgroundRestartMessage(jobs, now)}\n\n${text}`
+}
+
 /** Обрыв связи, перегруженный сервер или упавший процесс агента: повтор может помочь. */
 const TRANSIENT_ERROR =
   /network|connection|socket|ECONN\w*|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE|timed out|timeout|fetch failed|stream disconnected|error sending request|overloaded|server error|service unavailable|bad gateway|gateway timeout|\b50[0234]\b|\b529\b|process exited|exited with code|terminated|SIGKILL|SIGTERM/i

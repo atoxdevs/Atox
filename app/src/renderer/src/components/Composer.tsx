@@ -38,6 +38,7 @@ import {
   type ComposerDraft
 } from '../lib/composerDrafts'
 import { ipcErrorMessage } from '../lib/ipcError'
+import { slashTokenAt } from '../lib/slashToken'
 import { currentModel, matchEffort, matchModel, modelConfiguration } from '../lib/modelSelection'
 import { CommandMenu, filterCommands } from './CommandMenu'
 import { ImageViewer } from './ImageViewer'
@@ -88,7 +89,7 @@ export const Composer = memo(function Composer({
   onShowTasks,
   onSend
 }: ComposerProps) {
-  const { configureChat, removeChat } = useProjectsContext()
+  const { configureChat, removeChat, forkChat } = useProjectsContext()
   const catalog = useAgentCatalog(chat.agent)
   // Черновик хранится вне компонента: выгруженный чат не теряет набранное.
   const { text, attachments, pending, error, restored } = useComposerDraft(chat.id)
@@ -104,8 +105,20 @@ export const Composer = memo(function Composer({
   // Пока вложение готовится, сообщение ушло бы без него.
   const canSend = hasContent && pending.length === 0
 
-  // Подсказки команд: видны, пока набирается имя команды и их не закрыли Escape.
-  const commandQuery = COMMAND_NAME.exec(text)?.[1]
+  // Курсор в поле: «/скилл» подсказывается и посреди сообщения, там, где его набирают.
+  const [caret, setCaret] = useState<number | null>(null)
+  const syncCaret = () => {
+    const input = inputRef.current
+    setCaret(input && input.selectionStart === input.selectionEnd ? input.selectionStart : null)
+  }
+  // Подсказки команд: видны, пока набирается имя команды и их не закрыли Escape. Всё поле —
+  // «/имя»: команду можно выполнить. «/имя» посреди текста — только дописать в сообщение.
+  const startQuery = COMMAND_NAME.exec(text)?.[1]
+  const inlineToken =
+    startQuery === undefined && caret !== null
+      ? slashTokenAt(text, Math.min(caret, text.length))
+      : undefined
+  const commandQuery = startQuery ?? inlineToken?.query
   const { commands, loading: commandsLoading } = useAgentCommands(
     chat.id,
     chat.agent,
@@ -114,8 +127,13 @@ export const Composer = memo(function Composer({
   const { promptTemplates } = useSettings()
   const findTemplate = (name: string): PromptTemplate | undefined =>
     promptTemplates.find((template) => template.name === name)
-  const [dismissedText, setDismissedText] = useState<string | null>(null)
-  const menuOpen = commandQuery !== undefined && dismissedText !== text
+  // Escape закрывает подсказки для этой «/»: посреди текста они не возвращаются, пока
+  // дописывается то же имя.
+  const menuKey = inlineToken
+    ? `inline:${text.slice(0, inlineToken.start + 1)}\u0000${text.slice(inlineToken.end)}`
+    : `start:${text}`
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null)
+  const menuOpen = commandQuery !== undefined && dismissedKey !== menuKey
   const suggestions = menuOpen ? filterCommands(commands, commandQuery) : []
   // Скиллы агента ещё не пришли: «/скилл» мог бы быть среди них, и Enter не отправляет вслепую.
   const waitingForCommands = menuOpen && commandsLoading
@@ -238,6 +256,66 @@ export const Composer = memo(function Composer({
     return argument.trim() ? `${prompt}\n\n${argument.trim()}` : prompt
   }
 
+  /**
+   * Сообщение не ушло: возвращаем его в поле чата `targetId`, чтобы не набирать заново. Если
+   * пользователь уже начал писать следующее, неотправленное встаёт перед ним.
+   */
+  const restoreUnsent = (
+    targetId: string,
+    value: string,
+    sent: readonly Attachment[],
+    error: string
+  ) =>
+    updateDraft(targetId, (draft) => ({
+      text: draft.text ? `${value}\n${draft.text}` : value,
+      attachments: [
+        ...sent,
+        ...draft.attachments.filter(
+          ({ path }) => !sent.some((attachment) => attachment.path === path)
+        )
+      ],
+      error
+    }))
+
+  const sendTo = (targetId: string, message: string, sent: readonly Attachment[]) => {
+    const pathsOf = (kind: Attachment['kind']) =>
+      sent.filter((attachment) => attachment.kind === kind).map(({ path }) => path)
+    return atox.conversations.send(targetId, message, {
+      images: pathsOf('image'),
+      files: pathsOf('file')
+    })
+  }
+
+  /**
+   * «/fork» — как «Fork chat» в меню чата: ответвление открывается сразу, и написанное после
+   * команды вместе с вложениями уходит ему первым сообщением. Исходный чат продолжает своё.
+   */
+  const fork = (value: string, message: string, sent: readonly Attachment[]) => {
+    update(() => ({ text: '', attachments: [] }))
+    forkChat(chat.id).then(
+      (forkId) => {
+        if (!message && sent.length === 0) {
+          return
+        }
+        sendTo(forkId, message, sent).catch((sendError: unknown) =>
+          restoreUnsent(
+            forkId,
+            message,
+            sent,
+            `Could not send the message: ${ipcErrorMessage(sendError)}`
+          )
+        )
+      },
+      (forkError: unknown) =>
+        restoreUnsent(
+          chat.id,
+          value,
+          sent,
+          `Could not fork the chat: ${ipcErrorMessage(forkError)}`
+        )
+    )
+  }
+
   const submit = (value: string) => {
     const message = expandTemplate(value.trim())
     if ((!message && attachments.length === 0) || pending.length > 0) {
@@ -245,29 +323,19 @@ export const Composer = memo(function Composer({
     }
     setError(null)
     onSend()
-    if (attachments.length > 0 || !runLocalCommand(message)) {
+    const [, typed, argument = ''] = COMMAND_LINE.exec(message) ?? []
+    if (typed === 'fork') {
+      fork(value, argument.trim(), attachments)
+    } else if (attachments.length > 0 || !runLocalCommand(message)) {
       const sent = attachments
-      const pathsOf = (kind: Attachment['kind']) =>
-        sent.filter((attachment) => attachment.kind === kind).map(({ path }) => path)
-      atox.conversations
-        .send(chat.id, message, {
-          images: pathsOf('image'),
-          files: pathsOf('file')
-        })
-        .catch((sendError: unknown) => {
-          // Сообщение не ушло: возвращаем его в поле, чтобы не набирать заново. Если пользователь
-          // уже начал писать следующее, неотправленное встаёт перед ним.
-          update((draft) => ({
-            text: draft.text ? `${value}\n${draft.text}` : value,
-            attachments: [
-              ...sent,
-              ...draft.attachments.filter(
-                ({ path }) => !sent.some((attachment) => attachment.path === path)
-              )
-            ],
-            error: `Could not send the message: ${ipcErrorMessage(sendError)}`
-          }))
-        })
+      sendTo(chat.id, message, sent).catch((sendError: unknown) =>
+        restoreUnsent(
+          chat.id,
+          value,
+          sent,
+          `Could not send the message: ${ipcErrorMessage(sendError)}`
+        )
+      )
       update(() => ({ text: '', attachments: [] }))
     } else {
       setText('')
@@ -291,8 +359,11 @@ export const Composer = memo(function Composer({
    */
   const chooseCommand = (command: AgentCommand, run: boolean) => {
     const template = findTemplate(command.name)
-    if (template) {
+    if (inlineToken) {
+      completeInline(command, template)
+    } else if (template) {
       setText(template.prompt)
+      setCaret(template.prompt.length)
       // Курсор встаёт в конец подставленного текста, а не туда, где кончалось имя команды.
       requestAnimationFrame(() => {
         const input = inputRef.current
@@ -302,8 +373,30 @@ export const Composer = memo(function Composer({
       submit(`/${command.name}`)
     } else {
       setText(`/${command.name} `)
+      setCaret(command.name.length + 2)
     }
     inputRef.current?.focus()
+  }
+
+  /**
+   * «/имя» посреди сообщения заменяется выбранным, остальной текст не трогается. Шаблон
+   * подставляет свой текст: «/шаблон» внутри сообщения агенту ничего не скажет.
+   */
+  const completeInline = (command: AgentCommand, template: PromptTemplate | undefined) => {
+    if (!inlineToken) {
+      return
+    }
+    const before = text.slice(0, inlineToken.start)
+    const after = text.slice(inlineToken.end)
+    const inserted = template ? template.prompt : `/${command.name}`
+    const completed = after.startsWith(' ') ? inserted : `${inserted} `
+    const position = before.length + inserted.length + 1
+    setText(before + completed + after)
+    setCaret(position)
+    requestAnimationFrame(() => {
+      inputRef.current?.setSelectionRange(position, position)
+      rememberSelection()
+    })
   }
 
   /**
@@ -312,7 +405,7 @@ export const Composer = memo(function Composer({
    * иначе ушёл бы агенту голым «/скилл», а к нему обычно ещё пишут, что сделать.
    */
   const pickCommand = (command: AgentCommand) =>
-    chooseCommand(command, commandQuery?.toLowerCase() === command.name.toLowerCase())
+    chooseCommand(command, startQuery?.toLowerCase() === command.name.toLowerCase())
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) {
@@ -341,7 +434,7 @@ export const Composer = memo(function Composer({
         return
       }
       if (event.key === 'Escape' && handled()) {
-        setDismissedText(text)
+        setDismissedKey(menuKey)
         return
       }
     }
@@ -352,7 +445,7 @@ export const Composer = memo(function Composer({
     }
     if (waitingForCommands && event.key === 'Escape') {
       event.preventDefault()
-      setDismissedText(text)
+      setDismissedKey(menuKey)
       return
     }
     // Enter с Shift — новая строка, а не отправка.
@@ -403,6 +496,7 @@ export const Composer = memo(function Composer({
     input.focus()
     input.setRangeText(inserted, input.selectionStart, input.selectionEnd, 'end')
     setText(input.value)
+    syncCaret()
   }
 
   const addFilesRef = useRef(addFiles)
@@ -570,8 +664,14 @@ export const Composer = memo(function Composer({
           onChange={(event) => {
             setText(event.target.value)
             rememberSelection()
+            syncCaret()
           }}
-          onSelect={rememberSelection}
+          onSelect={() => {
+            rememberSelection()
+            syncCaret()
+          }}
+          onKeyUp={syncCaret}
+          onClick={syncCaret}
           onKeyDown={handleKeyDown}
         />
         <div className="composer__bar">
@@ -594,7 +694,9 @@ export const Composer = memo(function Composer({
               {usage && (
                 <UsageIndicator
                   usage={usage}
-                  {...(findAgent(chat.agent)?.reportsContext && { loadContext })}
+                  {...(findAgent(chat.agent)?.reportsContext && {
+                    loadContext
+                  })}
                 />
               )}
             </div>

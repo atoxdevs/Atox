@@ -111,7 +111,8 @@ export interface ProjectActions {
   /** Без агента чат создаётся с агентом по умолчанию. Возвращает id нового чата. */
   createChat(projectId: string, agent?: AgentId): Promise<string>
   /** Копия чата с его разговором; открывается сразу, под исходным чатом. */
-  forkChat(chatId: string): Promise<void>
+  /** Ответвляет чат и открывает ответвление; возвращает его id. */
+  forkChat(chatId: string): Promise<string>
   removeChat(chatId: string): Promise<void>
   /** Убирает чат с помощниками в архив: из сайдбара он пропадает, история остаётся. */
   archiveChat(chatId: string): Promise<void>
@@ -411,6 +412,7 @@ export function useProjects(): { state: ProjectsState; actions: ProjectActions }
       const { projects: next, chatId: forkId } = await atox.chats.fork(chatId)
       applyProjects(next)
       selectChat(forkId)
+      return forkId
     },
     [applyProjects, selectChat]
   )

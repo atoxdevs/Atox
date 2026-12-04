@@ -1,9 +1,11 @@
 import {
   memo,
+  useCallback,
   useEffect,
   useId,
   useMemo,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type MouseEvent
 } from 'react'
@@ -27,12 +29,15 @@ import { topLevelChats, workerChats } from '../../../shared/chats'
 import type { Chat, Project, Space } from '../../../shared/models'
 import { IS_MAC, IS_WINDOWS } from '../../../shared/platform'
 import { findProjectColor } from '../../../shared/projectColors'
+import { useChatActivityTracker } from '../hooks/ChatActivityContext'
 import { useProjectActions } from '../hooks/ProjectsContext'
+import type { ChatActivityStatus } from '../lib/chatActivity'
 import { NO_CHAT_IDS } from '../lib/chatLayout'
 import { colorSubmenu, parseColorAction } from '../lib/colorMenu'
 import { showMenu } from '../lib/menu'
 import { projectIconComponent } from '../lib/projectIcons'
 import { ChatItem } from './ChatItem'
+import { ChatStatus } from './ChatStatus'
 import { IconPicker } from './IconPicker'
 import { InlineRename } from './InlineRename'
 import { SortableList, useSortableItem } from './SortableList'
@@ -99,6 +104,7 @@ export const ProjectItem = memo(function ProjectItem({
   // При запуске проекты свёрнуты, кроме проекта открытого чата (его раскрывает эффект ниже):
   // список остаётся коротким, а раскрытие не запоминается.
   const [expanded, setExpanded] = useState(false)
+  const chatIds = useMemo(() => project.chats.map(({ id }) => id), [project.chats])
   const [renaming, setRenaming] = useState(false)
   // Строка проекта, под которой открыт выбор значка; `null` — выбор закрыт.
   const [iconPickerAnchor, setIconPickerAnchor] = useState<Element | null>(null)
@@ -274,8 +280,16 @@ export const ProjectItem = memo(function ProjectItem({
             onClick={() => setExpanded((value) => !value)}
           >
             <ProjectGlyph className={glyphClass} />
-            <span className="row__label">{project.name}</span>
-            {project.pinned && <Pin className="pin-mark" aria-label="Pinned" />}
+            {project.pinned ? (
+              <span className="pinned-title">
+                <Pin className="pin-mark" aria-label="Pinned" />
+                <span className="row__label">{project.name}</span>
+              </span>
+            ) : (
+              <span className="row__label">{project.name}</span>
+            )}
+            {/* Свёрнутый проект показывает состояние своих чатов; раскрытый — его видно у чатов. */}
+            {!expanded && <ProjectActivityStatus chatIds={chatIds} />}
           </button>
         )}
         <button
@@ -329,3 +343,32 @@ export const ProjectItem = memo(function ProjectItem({
     </li>
   )
 })
+
+/** Что показать у свёрнутого проекта, если у его чатов разные состояния. */
+const PROJECT_STATUS_PRIORITY: readonly ChatActivityStatus[] = [
+  'waiting',
+  'working',
+  'background',
+  'unread'
+]
+
+/** Самое важное состояние среди чатов проекта: ждёт ответа, работает, в фоне, не прочитано. */
+function ProjectActivityStatus({ chatIds }: { chatIds: readonly string[] }) {
+  const tracker = useChatActivityTracker()
+  const subscribe = useCallback((listener: () => void) => tracker.subscribe(listener), [tracker])
+  const status = useSyncExternalStore(subscribe, () => {
+    const statuses = chatIds.map((id) => tracker.status(id))
+    return PROJECT_STATUS_PRIORITY.find((candidate) => statuses.includes(candidate)) ?? 'idle'
+  })
+  const backgroundTasks = useSyncExternalStore(subscribe, () =>
+    chatIds.reduce((sum, id) => sum + tracker.backgroundTaskCount(id), 0)
+  )
+  if (status === 'idle') {
+    return null
+  }
+  return (
+    <span className="project-status">
+      <ChatStatus status={status} backgroundTasks={backgroundTasks} />
+    </span>
+  )
+}

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { findAgent, type AgentId } from '../../shared/agents'
+import { workerParentId } from '../../shared/chats'
 import type { MessageAttachments } from '../../shared/attachments'
 import {
   AGENT_LISTS_TTL_MS,
@@ -12,6 +13,8 @@ import {
   titleFromMessage,
   type AgentCatalog,
   type AgentCommand,
+  type BackgroundEndReason,
+  type BackgroundTask,
   type ChatCommand,
   type ChatConfiguration,
   type ConversationEvent,
@@ -22,6 +25,7 @@ import {
   type ReconnectCause,
   type ReconnectStatus,
   type RequestAnswer,
+  type StopTaskResult,
   type StreamedField,
   type TimelineItem,
   type UserMessage
@@ -36,12 +40,12 @@ import type { AccountService } from '../accounts/service'
 import type { AgentDetector } from '../agents'
 import type { ChatLocation, ProjectStore } from '../store'
 import type { TokenCounts } from '../../shared/tokenSpend'
-import { limitsKey } from '../../shared/accounts'
+import { limitsKey, mainAccountId } from '../../shared/accounts'
 import { errorMessage } from './display'
 import { forkNote, handoffMessage, withForkNote, type ForkOrigin } from './handoff'
 import { PromiseCache } from './promiseCache'
 import { LAUNCH_TIMEOUT_MS, withTimeout } from './timeout'
-import type { InFlightStore, InFlightTurn } from './inFlight'
+import type { InFlightStore, InFlightTurn, SavedBackgroundJob } from './inFlight'
 import type { DraftStore } from '../drafts'
 import {
   CONTINUE_PROMPT,
@@ -49,9 +53,11 @@ import {
   RECOVERY_ATTEMPTS,
   RECOVERY_BUDGET_MS,
   RESTART_CONTINUE_PROMPT,
+  backgroundRestartMessage,
   isTransientError,
   recoveryDelay,
-  restartResendPrompt
+  restartResendPrompt,
+  withBackgroundRestart
 } from './recovery'
 import { settleItem, type QueuedMessage, type TranscriptStore } from './transcripts'
 import type { AgentDriver, AgentLaunch, AgentSession } from './types'
@@ -130,7 +136,13 @@ interface FailedTurn {
 
 interface Conversation {
   snapshot: ConversationSnapshot
+  /**
+   * Запущенный процесс агента. Фоновые задачи в `snapshot.backgroundTasks` — всегда его:
+   * сессию закрывают и меняют только через `detachSession`, и задачи уходят вместе с ней.
+   */
   session: AgentSession | null
+  /** Дополнительный аккаунт, под которым запущена сессия; `undefined` — основной. */
+  sessionAccount: string | undefined
   /**
    * Разговор на стороне агента (сессия Claude, тред Codex): по нему сессия, перезапущенная
    * ради новой модели или после перезапуска Atox, продолжает тот же разговор.
@@ -202,6 +214,19 @@ interface Conversation {
   persistTimer: ReturnType<typeof setTimeout> | null
   /** Запасной путь «Стоп»: закроет сессию, если агент так и не остановит ход. */
   interruptTimer: ReturnType<typeof setTimeout> | null
+  /**
+   * Пользователь остановил агента кнопкой «Стоп»: его фоновые задачи после перезапуска Atox
+   * заново не запускаются — до следующего сообщения в чате.
+   */
+  backgroundStopped: boolean
+  /** Фоновые задачи, которые пользователь остановил сам: их не перезапускают после перезапуска Atox. */
+  stoppedTasks: Set<string>
+  /**
+   * Фоновые задачи, которые остановил перезапуск Atox: просьба перезапустить их ушла вместе с
+   * продолжением хода, а агент ещё не ответил. До ответа они остаются в файле: если Atox
+   * перезапустится снова, агент получит просьбу ещё раз.
+   */
+  restartingJobs: SavedBackgroundJob[] | null
 }
 
 export interface ConversationServices {
@@ -215,6 +240,11 @@ export interface ConversationServices {
   inFlight: InFlightStore
   /** Неотправленные сообщения чатов: удаляются вместе с чатом. */
   drafts?: Pick<DraftStore, 'delete'>
+  /**
+   * Аккаунт Claude, под которым работает Claude in Chrome во всех чатах (`mainAccountId` —
+   * основной); `null` — у каждого чата под его собственным аккаунтом.
+   */
+  chromeAccount?(): string | null
   /** Окружение процесса агента; с `chatId` — с переменными для команды `atox` этого чата. */
   environment(chatId?: string): Promise<Record<string, string>>
   onEvent(event: ConversationEvent): void
@@ -254,6 +284,8 @@ export class ConversationManager {
   private readonly knownCommands = new Map<string, AgentCommand[]>()
   /** Приложение закрывается: агенты больше не запускаются. */
   private closing = false
+  /** Сверка фоновых задач с процессом агента — у чатов, где они сейчас идут. */
+  private readonly backgroundTimers = new Map<string, ReturnType<typeof setInterval>>()
   /**
    * Номер последнего события. Счётчик общий для всех чатов, а не свой у каждого: разговор,
    * закрытый и загруженный заново, не начнёт нумерацию сначала.
@@ -266,11 +298,17 @@ export class ConversationManager {
    * разговор загружен, — раньше, чем кто-нибудь успеет отправить в чат новое сообщение.
    */
   private readonly pendingResumes: Map<string, InFlightTurn>
+  /**
+   * Фоновые задачи агентов, которые шли, когда Atox закрылся в прошлый раз: агент чата получит
+   * просьбу запустить нужные из них снова, как только разговор загружен.
+   */
+  private readonly pendingJobs: Map<string, SavedBackgroundJob[]>
   /** Процессы агентов, пережившие прошлый Atox, остановлены: продолжать ходы можно. */
   private readonly leftoversStopped: Promise<void>
 
   constructor(private readonly services: ConversationServices) {
     this.pendingResumes = new Map(services.inFlight.entries())
+    this.pendingJobs = new Map(services.inFlight.backgroundEntries())
     this.leftoversStopped = services.inFlight.stopLeftovers()
   }
 
@@ -280,13 +318,17 @@ export class ConversationManager {
    * — очередь.
    */
   async resumeInterrupted(): Promise<void> {
-    for (const chatId of [...this.pendingResumes.keys()]) {
+    const chatIds = new Set([...this.pendingResumes.keys(), ...this.pendingJobs.keys()])
+    for (const chatId of chatIds) {
       if (this.closing) {
         return
       }
+      // Чат удалён или убран в архив: продолжать в нём нечего.
       if (!this.services.store.findChat(chatId)) {
         this.pendingResumes.delete(chatId)
+        this.pendingJobs.delete(chatId)
         this.services.inFlight.delete(chatId)
+        this.services.inFlight.setBackground(chatId, [])
         continue
       }
       await this.conversation(chatId).catch((error) =>
@@ -402,6 +444,10 @@ export class ConversationManager {
       images,
       agent
     }
+    if (conversation.backgroundStopped) {
+      conversation.backgroundStopped = false
+      this.trackBackgroundJobs(chatId, conversation)
+    }
     if (now) {
       conversation.queue.unshift(queued)
     } else {
@@ -415,7 +461,7 @@ export class ConversationManager {
     conversation.queuePaused = false
     if (now && (conversation.turn || conversation.unprompted)) {
       // Прерванный ход заканчивается и сам берёт следующее сообщение — это.
-      await this.interrupt(chatId)
+      await this.interrupt(chatId, { explicit: false })
     }
     this.pump(chatId, conversation)
   }
@@ -424,8 +470,18 @@ export class ConversationManager {
    * Останавливает только текущий ответ агента. Очередь остаётся: в ней и сообщения
    * пользователя, и отчёты помощников (`atox report`), — агент получит их следом.
    */
-  async interrupt(chatId: string): Promise<void> {
+  async interrupt(
+    chatId: string,
+    { explicit = true }: { explicit?: boolean } = {}
+  ): Promise<void> {
     const conversation = await this.conversation(chatId)
+    // Остановленный явно агент после перезапуска Atox свои фоновые задачи не продолжает. Ответ,
+    // прерванный сообщением вне очереди (`explicit: false`), — не остановка.
+    if (explicit) {
+      conversation.backgroundStopped = true
+      conversation.restartingJobs = null
+      this.trackBackgroundJobs(chatId, conversation)
+    }
     const { turn, session } = conversation
     if (!turn) {
       if (conversation.unprompted && session) {
@@ -455,13 +511,57 @@ export class ConversationManager {
     )
   }
 
-  /** Останавливает одну фоновую задачу агента; её строка пропадёт, когда агент подтвердит. */
-  async stopTask(chatId: string, taskId: string): Promise<void> {
-    const { session } = await this.conversation(chatId)
-    if (!session?.stopTask) {
-      throw new Error('The agent cannot stop this task.')
+  /**
+   * Останавливает одну фоновую задачу агента; её строка пропадёт, когда агент подтвердит.
+   * Claude Code молча принимает просьбу остановить задачу, которой у него нет, поэтому «стоп»
+   * не верит одному ответу: агент не убрал задачу из списка — Atox спрашивает у процесса
+   * его живые задачи, а если спросить нельзя или он не ответил, убирает задачу сам.
+   */
+  async stopTask(chatId: string, taskId: string): Promise<StopTaskResult> {
+    const conversation = await this.conversation(chatId)
+    if (!hasBackgroundTask(conversation, taskId)) {
+      return 'stopped'
     }
-    await session.stopTask(taskId)
+    // Задачу остановил пользователь: после перезапуска Atox её не продолжают, даже если агент
+    // не успеет подтвердить остановку.
+    conversation.stoppedTasks.add(taskId)
+    this.trackBackgroundJobs(chatId, conversation)
+    const { session } = conversation
+    if (!session?.stopTask) {
+      this.endBackgroundTasks(chatId, conversation, 'lost', new Set([taskId]))
+      return 'removed'
+    }
+    const current = () => conversation.session === session && hasBackgroundTask(conversation, taskId)
+    // Отказ («No task found») или молчание агента — тоже ответ: подтверждения тогда не ждут.
+    const accepted = await withTimeout(session.stopTask(taskId), STOP_TASK_TIMEOUT_MS).then(
+      () => true,
+      (error) => {
+        console.error('Failed to stop the background task', error)
+        return false
+      }
+    )
+    if (await waitFor(() => !current(), accepted ? STOP_TASK_CONFIRM_MS : 0)) {
+      return 'stopped'
+    }
+    // Агент не убрал задачу: свободный агент присылает весь список заново, и задачи, которой
+    // у процесса нет, в нём не окажется.
+    if (session.syncBackgroundTasks && isIdle(conversation)) {
+      try {
+        await withTimeout(session.syncBackgroundTasks(), STOP_TASK_TIMEOUT_MS)
+        if (await waitFor(() => !current(), BACKGROUND_SYNC_REPLY_MS)) {
+          return 'stopped'
+        }
+        // Процесс подтвердил, что задача идёт: она настоящая, и убирать её нельзя.
+        return conversation.session === session ? 'running' : 'stopped'
+      } catch (error) {
+        console.error('Failed to read background tasks from the agent', error)
+      }
+    }
+    if (current()) {
+      this.endBackgroundTasks(chatId, conversation, 'lost', new Set([taskId]))
+      return 'removed'
+    }
+    return 'stopped'
   }
 
   /** Убирает сообщение из очереди, пока агент его не взял: например, его отправили по ошибке. */
@@ -493,7 +593,7 @@ export class ConversationManager {
     conversation.queuePaused = false
     this.emitQueue(chatId, conversation)
     if (conversation.turn) {
-      await this.interrupt(chatId)
+      await this.interrupt(chatId, { explicit: false })
     } else {
       this.pump(chatId, conversation)
     }
@@ -549,9 +649,8 @@ export class ConversationManager {
     if (conversation.turn !== turn || conversation.disposed) {
       return
     }
-    const { session } = conversation
     // Сначала сессия забывается: её `closed` придёт уже не к этому чату.
-    conversation.session = null
+    const session = this.detachSession(chatId, conversation)
     conversation.stale = false
     session?.close()
     this.finishTurn(chatId, conversation)
@@ -698,6 +797,15 @@ export class ConversationManager {
     return this.runningChatIds().includes(chatId)
   }
 
+  /** Сколько фоновых задач остановит выход и попросит перезапустить после следующего запуска. */
+  backgroundJobCount(): number {
+    let count = 0
+    for (const conversation of this.loaded.values()) {
+      count += this.restartableTasks(conversation).length
+    }
+    return count
+  }
+
   /** Чаты, в которых агент работает или ждёт очереди: о них спрашивают перед выходом. */
   runningChatIds(): string[] {
     return [...this.loaded.entries()]
@@ -715,7 +823,7 @@ export class ConversationManager {
     const conversation = await this.conversations.get(chatId)?.catch(() => null)
     if (conversation && this.loaded.get(chatId) === conversation) {
       this.flushStream(chatId, conversation)
-      this.dispose(conversation)
+      this.dispose(chatId, conversation)
       this.persist(chatId, conversation, { immediately: true })
     }
     this.conversations.delete(chatId)
@@ -728,8 +836,19 @@ export class ConversationManager {
    * (сессии Claude, треда Codex), так что агент помнит всё сказанное и дальше работает
    * независимо. Если агент не смог скопировать разговор, первое сообщение ответвления
    * получит переписку, как при смене агента: чат всё равно оказывается рабочим.
+   *
+   * `requestedBy` — ответвление сделал агент командой `atox fork` и сам напишет ему первое
+   * сообщение: пояснение говорит агенту ответвления, от кого оно. `workerOf` — ответвление
+   * становится помощником этого чата.
    */
-  async fork(sourceChatId: string): Promise<ChatLocation> {
+  async fork(
+    sourceChatId: string,
+    {
+      title,
+      workerOf,
+      requestedBy
+    }: { title?: string; workerOf?: string; requestedBy?: ForkOrigin['requestedBy'] } = {}
+  ): Promise<ChatLocation> {
     const source = await this.conversation(sourceChatId)
     const location = this.findChat(sourceChatId)
     // Лента снимается до копирования разговора: агент не знает меньше, чем показано.
@@ -751,7 +870,9 @@ export class ConversationManager {
       }
     }
     // Исходный чат могли удалить, пока агент копировал разговор.
-    const forked = this.services.store.createForkChat(sourceChatId)
+    const forked = this.services.store.createForkChat(sourceChatId, { title, workerOf })
+    // Помощник, ответвлённый не помощником, — уже ничей: отчитываться ему некому.
+    const leftWorker = Boolean(workerParentId(location.chat)) && !workerParentId(forked.chat)
     const talked = sessionId !== null || items.some(({ kind }) => kind === 'user')
     // Не скопированный разговор агент получит пересказом — как при смене агента.
     const replayFrom =
@@ -769,7 +890,13 @@ export class ConversationManager {
       // Агент ответвления узнаёт о нём с первым сообщением; иначе оборванный ход он примет за
       // сбой и начнёт выяснять, почему работа встала.
       ...(talked && {
-        forkedFrom: { title: location.chat.title, midTurn, ...(replayFrom && { replayFrom }) }
+        forkedFrom: {
+          title: location.chat.title,
+          midTurn,
+          ...(replayFrom && { replayFrom }),
+          ...(requestedBy && { requestedBy }),
+          ...(requestedBy && leftWorker && { leftWorker: true as const })
+        }
       })
     })
     return forked
@@ -783,7 +910,7 @@ export class ConversationManager {
     this.conversations.delete(chatId)
     this.loaded.delete(chatId)
     if (conversation) {
-      this.dispose(conversation)
+      this.dispose(chatId, conversation)
       if (conversation.persistTimer) {
         clearTimeout(conversation.persistTimer)
       }
@@ -797,7 +924,7 @@ export class ConversationManager {
     this.services.inFlight.freeze()
     for (const [chatId, conversation] of this.loaded) {
       this.flushStream(chatId, conversation)
-      this.dispose(conversation)
+      this.dispose(chatId, conversation)
       // Ответ прерван выходом: он кончается сейчас, а не когда лента сохранялась в последний раз
       // — во время долгой команды агент ничего не присылает, и сохранять было нечего.
       if (conversation.turn || conversation.unprompted) {
@@ -939,8 +1066,8 @@ export class ConversationManager {
     this.clearInterruptTimer(conversation)
     this.dropRecovery(conversation)
     conversation.failedTurn = null
-    conversation.session?.close()
-    conversation.session = null
+    // Разговор начинается заново: о фоновых задачах прежнего в ленте сказать уже негде.
+    this.detachSession(chatId, conversation, null)?.close()
     conversation.sessionId = null
     conversation.sessionAgent = null
     conversation.lastAgent = null
@@ -971,7 +1098,10 @@ export class ConversationManager {
         return Promise.reject(new Error(`Chat ${chatId} not found`))
       }
       // Чат, который продолжит прерванный ход, ждёт, пока остановятся агенты прошлого запуска.
-      const ready = this.pendingResumes.has(chatId) ? this.leftoversStopped : undefined
+      const ready =
+        this.pendingResumes.has(chatId) || this.pendingJobs.has(chatId)
+          ? this.leftoversStopped
+          : undefined
       conversation = Promise.all([this.services.transcripts.load(chatId), ready])
         .then(([{ items, queue, sessionId, sessionAgent, lastAgent, usage, forkedFrom }]) => {
           const loaded: Conversation = {
@@ -982,6 +1112,7 @@ export class ConversationManager {
               ...(queue.length > 0 && { queued: queue.map(({ item }) => item) })
             },
             session: null,
+            sessionAccount: undefined,
             sessionId,
             sessionAgent,
             lastAgent,
@@ -1007,13 +1138,20 @@ export class ConversationManager {
             pendingTokens: null,
             streamTimer: null,
             persistTimer: null,
-            interruptTimer: null
+            interruptTimer: null,
+            backgroundStopped: false,
+            stoppedTasks: new Set(),
+            restartingJobs: null
           }
           this.loaded.set(chatId, loaded)
           const interrupted = this.pendingResumes.get(chatId)
+          const jobs = this.pendingJobs.get(chatId)
+          this.pendingResumes.delete(chatId)
+          this.pendingJobs.delete(chatId)
           if (interrupted) {
-            this.pendingResumes.delete(chatId)
-            this.resumeAfterRestart(chatId, loaded, interrupted)
+            this.resumeAfterRestart(chatId, loaded, interrupted, jobs)
+          } else if (jobs) {
+            this.restartBackgroundJobs(chatId, loaded, jobs)
           }
           return loaded
         })
@@ -1035,6 +1173,11 @@ export class ConversationManager {
       return
     }
     this.emitQueue(chatId, conversation)
+    this.startTurn(chatId, conversation, next)
+  }
+
+  /** Ставит сообщение в ленту и отдаёт его агенту: агент свободен. */
+  private startTurn(chatId: string, conversation: Conversation, next: QueuedMessage): void {
     // Сообщения могли уйти другому агенту, пока прежний ещё отвечал: строка о смене агента
     // встаёт прямо перед первым из них.
     if (conversation.lastAgent && conversation.lastAgent !== next.agent) {
@@ -1074,7 +1217,7 @@ export class ConversationManager {
         // сессия запущена для прежнего разговора и не нужна.
         if (conversation.turn !== next) {
           if (conversation.session === session) {
-            conversation.session = null
+            this.detachSession(chatId, conversation)
             session.close()
           }
           return
@@ -1147,6 +1290,10 @@ export class ConversationManager {
     conversation.turn = null
     conversation.interruptedTurn = null
     this.clearInterruptTimer(conversation)
+    if (conversation.restartingJobs) {
+      conversation.restartingJobs = null
+      this.trackBackgroundJobs(chatId, conversation)
+    }
     // Ход, который продолжали после обрыва, дошёл до конца — или его остановили.
     const recovery = conversation.recovery
     if (recovery) {
@@ -1201,7 +1348,7 @@ export class ConversationManager {
       (error) => {
         console.error('Failed to interrupt the agent', error)
         if (conversation.session === session) {
-          conversation.session = null
+          this.detachSession(chatId, conversation)
           session.close()
           this.finishUnprompted(chatId, conversation, { stopped: true })
         }
@@ -1263,30 +1410,135 @@ export class ConversationManager {
    * Свободные сессии закрываются сразу, занятые — как только закончат ответ; следующее
    * сообщение продолжит разговор в новой сессии уже под новым аккаунтом.
    */
-  private restartSessions(agent: AgentId): void {
+  private restartSessions(agent: AgentId, scope?: AccountScope): void {
     for (const conversation of this.loaded.values()) {
-      if (conversation.session && conversation.sessionAgent === agent) {
+      if (
+        conversation.session &&
+        conversation.sessionAgent === agent &&
+        (!scope || conversation.sessionAccount === scope.account)
+      ) {
         conversation.stale = true
         this.restartIfIdle(conversation)
       }
     }
   }
 
-  /** Закрывает сессию со старыми настройками, если агент сейчас ничего не делает. */
+  /**
+   * Закрывает сессию со старыми настройками, если агент сейчас ничего не делает. Фоновые
+   * задачи живут в процессе агента и закончились бы вместе с ним: пока они идут, сессия
+   * остаётся прежней, а перезапустится, когда они кончатся или придёт следующее сообщение.
+   */
   private restartIfIdle(conversation: Conversation): void {
-    if (conversation.stale && !conversation.turn) {
+    if (
+      conversation.stale &&
+      !conversation.turn &&
+      !conversation.unprompted &&
+      !conversation.snapshot.backgroundTasks?.length
+    ) {
       const agent = conversation.sessionAgent
-      conversation.session?.close()
+      const chatId = this.chatIdOf(conversation)
+      const session = chatId ? this.detachSession(chatId, conversation) : conversation.session
       conversation.session = null
+      session?.close()
       conversation.stale = false
       // С Remote Control сессия нужна сразу, а не со следующим сообщением из Atox: телефон
       // пишет в неё уже сейчас.
-      const chatId = this.chatIdOf(conversation)
       if (conversation.remoteControl && agent && chatId) {
         this.ensureSession(chatId, conversation, agent).catch((error) =>
           console.error('Failed to restart the agent for Remote Control', error)
         )
       }
+    }
+  }
+
+  /**
+   * Сессия больше не сессия чата: её закрывают или меняют на новую. Фоновые задачи жили в её
+   * процессе и кончаются вместе с ним — новый процесс о них не знает, и остановить их было бы
+   * нечем. `reason` — строка в ленте о каждой задаче; `null` — без неё.
+   */
+  private detachSession(
+    chatId: string,
+    conversation: Conversation,
+    reason: BackgroundEndReason | null = 'session-ended'
+  ): AgentSession | null {
+    const { session } = conversation
+    conversation.session = null
+    this.endBackgroundTasks(chatId, conversation, reason)
+    return session
+  }
+
+  /**
+   * Убирает фоновые задачи из списка без подтверждения агента — все или `taskIds`. Каждая
+   * получает строку в ленте, если есть `reason`: иначе задача пропала бы молча.
+   */
+  private endBackgroundTasks(
+    chatId: string,
+    conversation: Conversation,
+    reason: BackgroundEndReason | null,
+    taskIds?: ReadonlySet<string>
+  ): void {
+    const tasks = conversation.snapshot.backgroundTasks ?? []
+    const ended = taskIds ? tasks.filter(({ id }) => taskIds.has(id)) : tasks
+    if (ended.length === 0) {
+      return
+    }
+    if (reason) {
+      for (const { description } of ended) {
+        this.emit(chatId, conversation, {
+          type: 'item',
+          item: { kind: 'background-ended', id: randomUUID(), description, reason }
+        })
+      }
+    }
+    this.emit(chatId, conversation, {
+      type: 'background',
+      tasks: tasks.filter((task) => !ended.includes(task))
+    })
+  }
+
+  /**
+   * Пока у чата есть фоновые задачи, Atox время от времени сверяет их с процессом агента:
+   * сообщение о конце задачи может потеряться, а список, оставшийся без процесса, — застыть.
+   */
+  private trackBackground(chatId: string, conversation: Conversation): void {
+    if (!conversation.snapshot.backgroundTasks?.length || conversation.disposed) {
+      this.stopBackgroundTracking(chatId)
+      return
+    }
+    if (!this.backgroundTimers.has(chatId)) {
+      const timer = setInterval(
+        () => this.reconcileBackground(chatId, conversation),
+        BACKGROUND_RECONCILE_MS
+      )
+      timer.unref?.()
+      this.backgroundTimers.set(chatId, timer)
+    }
+  }
+
+  private stopBackgroundTracking(chatId: string): void {
+    clearInterval(this.backgroundTimers.get(chatId))
+    this.backgroundTimers.delete(chatId)
+  }
+
+  /**
+   * Задачи без процесса агента убираются сразу. Свободный агент присылает весь список заново:
+   * задачи, которых у процесса уже нет, из него пропадут. Занятого не трогают — его список и
+   * так обновится, когда он закончит.
+   */
+  private reconcileBackground(chatId: string, conversation: Conversation): void {
+    if (this.loaded.get(chatId) !== conversation) {
+      this.stopBackgroundTracking(chatId)
+      return
+    }
+    const { session } = conversation
+    if (!session) {
+      this.endBackgroundTasks(chatId, conversation, 'session-ended')
+      return
+    }
+    if (session.syncBackgroundTasks && isIdle(conversation)) {
+      withTimeout(session.syncBackgroundTasks(), STOP_TASK_TIMEOUT_MS).catch((error) =>
+        console.error('Failed to read background tasks from the agent', error)
+      )
     }
   }
 
@@ -1305,12 +1557,18 @@ export class ConversationManager {
     conversation: Conversation,
     agent: AgentId
   ): Promise<AgentSession> {
-    if (conversation.session && conversation.sessionAgent === agent) {
+    // Сессию со старыми настройками сменяет новая, когда агенту есть что отправить; агента,
+    // который работает сам, она не прерывает.
+    if (
+      conversation.session &&
+      conversation.sessionAgent === agent &&
+      (!conversation.stale || conversation.unprompted)
+    ) {
       return conversation.session
     }
-    // Сессия с другим агентом свободна: сообщения отдаются по одному, и прежнее уже отвечено.
-    conversation.session?.close()
-    conversation.session = null
+    // Сессия с другим агентом или со старыми настройками свободна: сообщения отдаются по
+    // одному, и прежнее уже отвечено. Её фоновые задачи кончаются вместе с ней.
+    this.detachSession(chatId, conversation)?.close()
     conversation.stale = false
     const directory = chatDirectory(this.findChat(chatId))
     // Разговор шёл с другим агентом: его сессию новый продолжить не может — начинает свою
@@ -1322,6 +1580,7 @@ export class ConversationManager {
     conversation.sessionAgent = agent
     // Аккаунт сессии не меняется, пока она жива: чат, у которого его сменили, получит новую.
     const account = this.accountOf(this.findChat(chatId).chat, agent)
+    conversation.sessionAccount = account
     const launch = await this.launch(agent, directory, chatId, account)
     // Чат удалили или приложение закрывается, пока агент запускался: запускать его уже незачем.
     if (conversation.disposed || this.closing) {
@@ -1365,7 +1624,7 @@ export class ConversationManager {
       {
         ...launch,
         openLink: (url) => this.services.openLink(url),
-        onAccountChanged: () => this.accountSignedIn(agent),
+        onAccountChanged: () => this.accountSignedIn(agent, { account }),
         ...(resumedId && { sessionId: resumedId }),
         selection: {
           ...(sameAgent && chat.model && { model: chat.model }),
@@ -1436,6 +1695,8 @@ export class ConversationManager {
         backgroundTasks: (tasks) => {
           if (conversation.session === session) {
             this.emit(chatId, conversation, { type: 'background', tasks })
+            // Перезапуск ждал, пока кончатся фоновые задачи.
+            this.restartIfIdle(conversation)
           }
         },
         sessionStarted: (sessionId) => {
@@ -1456,9 +1717,8 @@ export class ConversationManager {
         closed: () => {
           if (conversation.session === session && !resumeFailed()) {
             releaseErrors()
-            conversation.session = null
             // Фоновые задачи живут в процессе агента и закончились вместе с ним.
-            this.emit(chatId, conversation, { type: 'background', tasks: [] })
+            this.detachSession(chatId, conversation)
             // Процесс агента завершился посреди хода, хотя его никто не останавливал.
             if (!this.recoverTurn(chatId, conversation, { crashed: true })) {
               this.finishTurn(chatId, conversation)
@@ -1513,6 +1773,11 @@ export class ConversationManager {
     if (!conversation.turnAnswered) {
       conversation.turnAnswered = true
       this.trackInFlight(chatId, conversation)
+    }
+    // Просьба перезапустить фоновые задачи дошла: дальше записывается то, что агент запустит.
+    if (conversation.restartingJobs) {
+      conversation.restartingJobs = null
+      this.trackBackgroundJobs(chatId, conversation)
     }
     const recovery = conversation.recovery
     if (recovery?.turn === turn && !recovery.timer && !recovery.probing) {
@@ -1649,6 +1914,26 @@ export class ConversationManager {
     conversation: Conversation,
     recovery: Recovery
   ): { text?: string; images?: readonly string[] } {
+    const message = this.turnRecoveryMessage(conversation, recovery)
+    const jobs = recovery.cause === 'restart' ? conversation.restartingJobs : null
+    if (!jobs) {
+      return message
+    }
+    // Просьба перезапустить фоновые задачи уходит в том же сообщении, что и продолжение хода.
+    if (message.text !== undefined) {
+      return { ...message, text: withBackgroundRestart(message.text, jobs) }
+    }
+    // Команду агента (`/compact`) пояснение сломало бы: просьба уйдёт следом отдельным ходом.
+    if (recovery.turn.text.trimStart().startsWith('/')) {
+      return message
+    }
+    return { text: withBackgroundRestart(recovery.turn.text, jobs), images: recovery.turn.images }
+  }
+
+  private turnRecoveryMessage(
+    conversation: Conversation,
+    recovery: Recovery
+  ): { text?: string; images?: readonly string[] } {
     const restarted = recovery.cause === 'restart'
     // Без сохранённого разговора агент ничего не помнит: продолжать ему нечего.
     const remembers = conversation.sessionId !== null || conversation.handoffFrom !== null
@@ -1702,7 +1987,12 @@ export class ConversationManager {
    * Чат работал, когда Atox закрылся: ход открывается снова и продолжается сам, а очередь
    * уходит агенту следом.
    */
-  private resumeAfterRestart(chatId: string, conversation: Conversation, entry: InFlightTurn): void {
+  private resumeAfterRestart(
+    chatId: string,
+    conversation: Conversation,
+    entry: InFlightTurn,
+    jobs?: SavedBackgroundJob[]
+  ): void {
     const { items } = conversation.snapshot
     let turn: QueuedMessage
     let { delivered, answered } = entry
@@ -1717,13 +2007,53 @@ export class ConversationManager {
       const last = items.findLast((item) => item.kind === 'user')
       if (last?.kind !== 'user') {
         this.services.inFlight.delete(chatId)
+        if (jobs) {
+          this.restartBackgroundJobs(chatId, conversation, jobs)
+        }
         return
       }
       turn = { item: last, text: last.text, images: [], agent: last.agent }
       delivered = true
       answered = true
     }
+    if (jobs && turn.text.trimStart().startsWith('/')) {
+      // Команду агента с просьбой не склеить: просьба уйдёт отдельным ходом сразу после неё.
+      this.reopenTurn(chatId, conversation, turn, { cause: 'restart', delivered, answered })
+      this.queueBackgroundRestart(chatId, conversation, jobs)
+      return
+    }
+    conversation.restartingJobs = jobs ?? null
     this.reopenTurn(chatId, conversation, turn, { cause: 'restart', delivered, answered })
+    if (jobs) {
+      this.emit(chatId, conversation, { type: 'item', item: backgroundRestartItem(jobs) })
+    }
+  }
+
+  /** Просьба перезапустить фоновые задачи — первой в очереди: агент занят продолжением хода. */
+  private queueBackgroundRestart(
+    chatId: string,
+    conversation: Conversation,
+    jobs: SavedBackgroundJob[]
+  ): void {
+    const agent = this.services.store.findChat(chatId)?.chat.agent
+    if (agent) {
+      const text = backgroundRestartMessage(jobs)
+      conversation.queue.unshift({
+        item: {
+          kind: 'user',
+          id: randomUUID(),
+          text,
+          agent,
+          createdAt: Date.now(),
+          automatic: 'background-restart'
+        },
+        text,
+        images: [],
+        agent
+      })
+      this.emitQueue(chatId, conversation)
+    }
+    this.services.inFlight.setBackground(chatId, [])
   }
 
   /** Записывает, посреди работы ли чат, — чтобы продолжить её после перезапуска Atox. */
@@ -1747,9 +2077,90 @@ export class ConversationManager {
 
   private forgetInFlight(chatId: string): void {
     this.pendingResumes.delete(chatId)
+    this.pendingJobs.delete(chatId)
     if (!this.closing) {
       this.services.inFlight.delete(chatId)
+      this.services.inFlight.setBackground(chatId, [])
     }
+  }
+
+  /** Фоновые задачи чата, которые стоит перезапустить, если Atox сейчас закроется. */
+  private restartableTasks(conversation: Conversation): BackgroundTask[] {
+    if (conversation.backgroundStopped || conversation.disposed) {
+      return []
+    }
+    return (conversation.snapshot.backgroundTasks ?? []).filter(
+      ({ id }) => !conversation.stoppedTasks.has(id)
+    )
+  }
+
+  /**
+   * Записывает фоновые задачи чата: если Atox закроется или упадёт, после запуска агент получит
+   * просьбу запустить нужные из них снова.
+   */
+  private trackBackgroundJobs(chatId: string, conversation: Conversation): void {
+    if (this.closing || conversation.disposed || this.loaded.get(chatId) !== conversation) {
+      return
+    }
+    // Задачи прошлого запуска ещё ждут, пока агент о них узнает: их запись не трогают.
+    if (this.pendingJobs.has(chatId) || conversation.restartingJobs) {
+      return
+    }
+    const location = this.services.store.findChat(chatId)
+    if (!location) {
+      return
+    }
+    const cwd = chatDirectory(location)
+    const now = Date.now()
+    this.services.inFlight.setBackground(
+      chatId,
+      this.restartableTasks(conversation).map(({ id, kind, description, command, startedAt }) => ({
+        id,
+        kind,
+        description,
+        ...(command && { command }),
+        cwd,
+        startedAt: startedAt ?? now
+      }))
+    )
+  }
+
+  /**
+   * Atox перезапустился, пока у агента шли фоновые задачи, а сам агент ничего не делал: он
+   * получает одно сообщение от Atox — запустить нужные задачи снова — и решает сам.
+   */
+  private restartBackgroundJobs(
+    chatId: string,
+    conversation: Conversation,
+    jobs: SavedBackgroundJob[]
+  ): void {
+    const agent = this.services.store.findChat(chatId)?.chat.agent
+    // Задачи шли у другого агента: тот, что в чате сейчас, о них ничего не знает.
+    if (!agent || (conversation.sessionAgent && conversation.sessionAgent !== agent)) {
+      this.services.inFlight.setBackground(chatId, [])
+      return
+    }
+    const text = backgroundRestartMessage(jobs)
+    const message: QueuedMessage = {
+      item: {
+        kind: 'user',
+        id: randomUUID(),
+        text,
+        agent,
+        createdAt: Date.now(),
+        automatic: 'background-restart'
+      },
+      text,
+      images: [],
+      agent
+    }
+    this.startTurn(chatId, conversation, message)
+    this.emit(chatId, conversation, {
+      type: 'item',
+      item: backgroundRestartItem(jobs)
+    })
+    // Просьба теперь — сообщение хода: если Atox перезапустится снова, ход продолжится с ней.
+    this.services.inFlight.setBackground(chatId, [])
   }
 
   /** Строка о переподключении в ленте — одна на ход, обновляется на месте. */
@@ -1788,8 +2199,7 @@ export class ConversationManager {
    * не ломается: сообщение уходит новой сессии вместе с прежней перепиской.
    */
   private restartWithHistory(chatId: string, conversation: Conversation): void {
-    conversation.session?.close()
-    conversation.session = null
+    this.detachSession(chatId, conversation)?.close()
     conversation.stale = false
     conversation.sessionId = null
     conversation.handoffFrom = conversation.sessionAgent
@@ -1843,11 +2253,42 @@ export class ConversationManager {
       )
     }
     const env = await this.services.environment(chatId)
+    const chromeEnv = chatId ? await this.chromeEnvironment(agent, account, env) : undefined
     return {
       executable,
       cwd,
-      env: { ...env, ...(await this.services.accounts.environmentFor(agent, account, env)) }
+      env: { ...env, ...(await this.services.accounts.environmentFor(agent, account, env)) },
+      ...(chromeEnv && { chromeEnv })
     }
+  }
+
+  /**
+   * Окружение Claude in Chrome, если для Chrome выбран аккаунт, отличный от аккаунта чата
+   * (`account`, без него — основной). Выбранного аккаунта больше нет — Chrome работает под
+   * аккаунтом чата, как без выбора.
+   */
+  private async chromeEnvironment(
+    agent: AgentId,
+    account: string | undefined,
+    env: Record<string, string>
+  ): Promise<Record<string, string> | undefined> {
+    const chosen = agent === 'claude' ? (this.services.chromeAccount?.() ?? null) : null
+    if (chosen === null) {
+      return undefined
+    }
+    if (chosen === mainAccountId(agent)) {
+      // Основной аккаунт — окружение без папки дополнительного, как в терминале.
+      return account ? env : undefined
+    }
+    if (chosen === account || !this.services.accounts.has(agent, chosen)) {
+      return undefined
+    }
+    return { ...env, ...(await this.services.accounts.environmentFor(agent, chosen, env)) }
+  }
+
+  /** Для Claude in Chrome выбрали другой аккаунт: сессии Claude перезапускаются с ним. */
+  chromeAccountChanged(): void {
+    this.restartSessions('claude')
   }
 
   /** Лимиты подписки аккаунта агента без сессии чата — отдельным процессом агента. */
@@ -1859,11 +2300,12 @@ export class ConversationManager {
    * Агент вошёл в другой аккаунт: модели и команды зависят от аккаунта — до входа Claude Code
    * отдаёт урезанный список, и его нельзя держать в памяти после входа.
    */
-  accountSignedIn(agent: AgentId): void {
+  accountSignedIn(agent: AgentId, scope?: AccountScope): void {
     this.catalogs.clear()
     this.commandLists.clear()
     this.knownCommands.clear()
-    this.restartSessions(agent)
+    // Вход меняет только свой аккаунт: сессии под другими аккаунтами работают как работали.
+    this.restartSessions(agent, scope)
     this.services.onAgentListsStale(agent)
     this.services.onAccountChanged(agent)
   }
@@ -1888,7 +2330,7 @@ export class ConversationManager {
       // Сессия, которой агент сейчас не пользуется, забывается сразу: сообщение, пришедшее
       // до её выхода, не должно уйти в закрытую. Занятая завершит ход сама, как при остановке.
       if (!isBusy(conversation)) {
-        conversation.session = null
+        this.detachSession(chatId, conversation)
       }
     }
     if (chatIds.length > 0) {
@@ -1909,7 +2351,7 @@ export class ConversationManager {
   }
 
   /** Останавливает агента чата и больше не даёт запустить его снова. */
-  private dispose(conversation: Conversation): void {
+  private dispose(chatId: string, conversation: Conversation): void {
     conversation.disposed = true
     if (conversation.streamTimer) {
       clearTimeout(conversation.streamTimer)
@@ -1917,8 +2359,8 @@ export class ConversationManager {
     }
     this.clearInterruptTimer(conversation)
     this.dropRecovery(conversation)
-    conversation.session?.close()
-    conversation.session = null
+    this.stopBackgroundTracking(chatId)
+    this.detachSession(chatId, conversation, null)?.close()
   }
 
   /**
@@ -1980,6 +2422,10 @@ export class ConversationManager {
     const event = { chatId, seq: ++this.lastSeq, ...payload } as ConversationEvent
     conversation.snapshot = applyConversationEvent(conversation.snapshot, event)
     this.services.onEvent(event)
+    if (event.type === 'background' || event.type === 'reset') {
+      this.trackBackground(chatId, conversation)
+      this.trackBackgroundJobs(chatId, conversation)
+    }
     if (event.type === 'item' || event.type === 'reset') {
       this.updateWaiting(chatId, conversation)
     }
@@ -2082,6 +2528,50 @@ function chatDirectory({ project, chat }: { project: Project; chat: Chat }): str
  * и после них агент может не прислать конец хода: чат остался бы занятым навсегда.
  */
 const WORK_KINDS: ReadonlySet<TimelineItem['kind']> = new Set(['assistant', 'reasoning', 'tool'])
+
+/** Сколько ждать ответа агента на просьбу остановить задачу или прислать список задач. */
+const STOP_TASK_TIMEOUT_MS = 5_000
+/** Сколько ждать, пока агент уберёт остановленную задачу из списка. */
+const STOP_TASK_CONFIRM_MS = 4_000
+/** Сколько ждать списка задач, который агент присылает после повторного `initialize`. */
+const BACKGROUND_SYNC_REPLY_MS = 1_500
+/** Как часто сверять фоновые задачи с процессом агента, пока они идут. */
+const BACKGROUND_RECONCILE_MS = 60_000
+
+/** Чьи сессии перезапустить после входа: только под этим аккаунтом; `undefined` — основной. */
+interface AccountScope {
+  account: string | undefined
+}
+
+/** Строка в ленте: Atox попросил агента запустить фоновые задачи снова. */
+function backgroundRestartItem(jobs: readonly SavedBackgroundJob[]): TimelineItem {
+  return {
+    kind: 'background-restart',
+    id: randomUUID(),
+    tasks: jobs.map(({ description }) => description)
+  }
+}
+
+function hasBackgroundTask(conversation: Conversation, taskId: string): boolean {
+  return conversation.snapshot.backgroundTasks?.some(({ id }) => id === taskId) ?? false
+}
+
+/** Агент ничего не делает и не ждёт ответа пользователя. */
+function isIdle(conversation: Conversation): boolean {
+  return !conversation.turn && !conversation.unprompted && !conversation.snapshot.waitingFor
+}
+
+/** Ждёт, пока `done` станет правдой, но не дольше `timeoutMs`; возвращает, дождался ли. */
+async function waitFor(done: () => boolean, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (!done()) {
+    if (Date.now() >= deadline) {
+      return false
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  return true
+}
 
 /**
  * Сообщение, ответ на которое закончился сейчас. Метка остановки — только у ответа, который

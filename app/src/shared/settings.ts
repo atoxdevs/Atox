@@ -118,6 +118,11 @@ export interface Settings {
   boardPollSeconds: number
   /** Свои слеш-команды: «/имя» в поле ввода подставляет текст промпта. */
   promptTemplates: PromptTemplate[]
+  /**
+   * Аккаунт Claude, под которым Claude in Chrome работает во всех чатах: браузер виден, только
+   * если расширение Claude в нём вошло в этот аккаунт. `null` — у каждого чата свой аккаунт.
+   */
+  claudeChromeAccount: string | null
 }
 
 /** Длиннее имя в таблетке профиля не помещается. */
@@ -183,7 +188,8 @@ export const DEFAULT_SETTINGS: Settings = {
   boardReviewer: { agent: DEFAULT_AGENT_ID },
   boardMaxRounds: BOARD_ROUNDS.default,
   boardPollSeconds: BOARD_POLL_SECONDS.default,
-  promptTemplates: [...DEFAULT_PROMPT_TEMPLATES]
+  promptTemplates: [...DEFAULT_PROMPT_TEMPLATES],
+  claudeChromeAccount: null
 }
 
 /** Приводит ширину панели к целому числу пикселей в её пределах. */

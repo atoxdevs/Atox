@@ -35,6 +35,7 @@ import type {
   ConversationSnapshot,
   ConversationSummary,
   RequestAnswer,
+  StopTaskResult,
   UserRequestKind
 } from './conversation'
 import type { IntegrationKind, IntegrationList } from './integrations'
@@ -179,8 +180,11 @@ export interface AtoxApi {
     context(chatId: string): Promise<ContextReport>
     /** Останавливает текущий ответ агента; сообщения в очереди уходят ему следом. */
     interrupt(chatId: string): Promise<void>
-    /** Останавливает одну фоновую задачу агента чата; отклоняется, если агент её не остановил. */
-    stopTask(chatId: string, taskId: string): Promise<void>
+    /**
+     * Останавливает одну фоновую задачу агента чата. Задачу, которую агент уже не выполняет
+     * или о которой не ответил, Atox убирает из списка сам — кнопка «стоп» не бывает пустой.
+     */
+    stopTask(chatId: string, taskId: string): Promise<StopTaskResult>
     /** Убирает сообщение из очереди, пока агент его не взял. */
     cancelQueued(chatId: string, itemId: string): Promise<void>
     sendQueuedNow(chatId: string, itemId: string): Promise<void>

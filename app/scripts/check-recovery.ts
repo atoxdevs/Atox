@@ -6,7 +6,9 @@ import assert from 'node:assert/strict'
 import {
   RECOVERY_ATTEMPTS,
   RECOVERY_BUDGET_MS,
+  backgroundRestartMessage,
   isTransientError,
+  withBackgroundRestart,
   recoveryDelay
 } from '../src/main/conversations/recovery.ts'
 
@@ -63,6 +65,38 @@ for (let attempt = 0; attempt < RECOVERY_ATTEMPTS; attempt++) {
 assert.ok(total >= RECOVERY_BUDGET_MS, 'the attempts cover the whole budget')
 assert.ok(total - recoveryDelay(RECOVERY_ATTEMPTS - 1) < RECOVERY_BUDGET_MS, 'no extra attempts')
 assert.ok(RECOVERY_ATTEMPTS > 3, 'more than the old three attempts')
+
+// Просьба перезапустить фоновые задачи после перезапуска Atox.
+{
+  const now = new Date(2026, 11, 3, 15, 0).getTime()
+  const startedAt = new Date(2026, 11, 3, 14, 5).getTime()
+  const jobs = [
+    {
+      kind: 'shell',
+      description: 'CI watcher',
+      command: 'gh run watch 123',
+      cwd: '/work/app',
+      startedAt
+    },
+    { kind: 'monitor', description: 'Dev server log', command: 'tail -f dev.log', cwd: '/work/app', startedAt }
+  ]
+  const message = backgroundRestartMessage(jobs, now)
+  assert.ok(message.startsWith('[Atox] Atox restarted and your background jobs were stopped'))
+  assert.ok(message.includes('(working directory /work/app)'))
+  assert.ok(message.includes('• CI watcher — `gh run watch 123` (started 14:05)'), message)
+  assert.ok(message.includes('• Dev server log — `tail -f dev.log` (Monitor, started 14:05)'), message)
+  assert.ok(message.includes('with run_in_background, as before'))
+  assert.ok(message.includes('If none is still needed, just say so briefly.'))
+  // Задача другого дня — с датой; многострочная команда — блоком кода.
+  const older = backgroundRestartMessage(
+    [{ kind: 'shell', description: 'Loop', command: 'a\nb', cwd: '/w', startedAt: startedAt - 86_400_000 }],
+    now
+  )
+  assert.ok(older.includes('• Loop (started 2 Dec, 14:05):\n```\na\nb\n```'), older)
+  // Вместе с продолжением хода — одно сообщение: сначала задачи, затем продолжение.
+  const merged = withBackgroundRestart('Continue from where you stopped.', jobs, now)
+  assert.equal(merged, `${message}\n\nContinue from where you stopped.`)
+}
 
 console.log(
   `recovery checks passed: ${transient.length} transient, ${permanent.length} permanent, ` +
