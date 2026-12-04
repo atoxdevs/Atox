@@ -38,6 +38,14 @@ Delegate work to another agent in a new Atox chat in the same folder.
   atox interrupt <chat-id>                 Stop the worker's current turn; its chat and context
                                            stay, and your next atox send continues it
   atox remove <chat-id> [<chat-id>...]     Stop workers and remove their chats
+  atox fork [--title <name>] [<message>]   Fork your own chat: a new chat under it with a copy
+                                           of your conversation so far. The message, if any,
+                                           is its first turn and it starts on it right away;
+                                           your current turn goes on here. Pass "-" to read
+                                           the message from stdin. Prints the new chat id.
+  atox fork <worker-chat-id> [<message>]   Fork one of your workers the same way
+  atox fork --as-worker [<chat-id>] <task> Make the fork your worker: it gets the task and
+                                           reports back like a worker from atox start
   atox report <summary>                    Worker: report the result to the parent agent
 
 Show screens (app, website, desktop UI) to the user on this chat's canvas.
@@ -106,6 +114,9 @@ Works only for agents running in Atox chats.`
 const RESPONSE_TIMEOUT_MS = 30_000
 
 class UsageError extends Error {}
+
+/** Id чата Atox — UUID. */
+const CHAT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 async function main(args: string[]): Promise<string> {
   const [command, ...rest] = args
@@ -210,6 +221,36 @@ async function main(args: string[]): Promise<string> {
       return removed.length === 1
         ? `Removed worker ${removed[0]}.`
         : `Removed ${removed.length} workers: ${removed.join(', ')}.`
+    }
+    case 'fork': {
+      const { values, positional } = parseFlags(rest, ['title'])
+      // Флаг — только перед сообщением: в его тексте «--as-worker» остаётся текстом.
+      let asWorker = false
+      const takeAsWorker = () => {
+        while (positional[0] === '--as-worker') {
+          asWorker = true
+          positional.shift()
+        }
+      }
+      takeAsWorker()
+      // Первое слово — id чата, если это id: id чатов Atox — UUID, и сообщение им не бывает.
+      const chatId = CHAT_ID.test(positional[0] ?? '') ? positional.shift() : undefined
+      takeAsWorker()
+      const message = positional.length > 0 ? await readText(positional, 'message') : undefined
+      const fork = await call('fork', {
+        ...(chatId && { chatId }),
+        ...(message && { message }),
+        ...(values['title'] && { title: values['title'] }),
+        ...(asWorker ? { asWorker: true } : {})
+      })
+      const source = chatId ? `worker ${chatId}` : 'this chat'
+      const made = `Forked ${source} into "${fork.title}" (chat ${fork.chatId}).`
+      if (fork.worker) {
+        return `${made} It is your worker: it starts on the task now, and its report will arrive in this chat as a new message.`
+      }
+      return message
+        ? `${made} It starts on your message now, on its own: its replies go to the user, not to you. Keep working here.`
+        : `${made} It waits for the user's first message. Keep working here.`
     }
     case 'report': {
       await call('report', { summary: await readText(rest, 'summary') })

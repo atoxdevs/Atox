@@ -281,6 +281,46 @@ export class OrchestrationServer {
       return { chatId: parent.id }
     },
 
+    fork: async (caller, { chatId, message, title, asWorker }) => {
+      if (
+        (chatId !== undefined && typeof chatId !== 'string') ||
+        (message !== undefined && typeof message !== 'string') ||
+        (title !== undefined && typeof title !== 'string')
+      ) {
+        throw new CommandError('Malformed fork request.')
+      }
+      const self = chatId === undefined || chatId === caller.chat.id
+      const source = self ? caller.chat : this.ownWorker(caller, chatId, 'fork')
+      const text = message?.trim() ? message : undefined
+      const worker = asWorker === true
+      if (worker && workerParentId(caller.chat)) {
+        throw new CommandError(
+          'A worker cannot have workers of its own, so it cannot fork as a worker.'
+        )
+      }
+      if (worker && !text) {
+        throw new CommandError('Give the new worker its task: atox fork --as-worker "<task>".')
+      }
+      let fork: Chat
+      try {
+        ;({ chat: fork } = await this.services.conversations.fork(source.id, {
+          ...(title?.trim() && { title }),
+          ...(worker && { workerOf: caller.chat.id }),
+          ...(text && { requestedBy: self ? 'self' : 'parent' })
+        }))
+      } catch (error) {
+        console.error('Failed to fork a chat for an agent', error)
+        throw new CommandError(`Could not fork "${source.title}": ${errorMessage(error)}`)
+      }
+      this.services.onProjectsChanged()
+      // Ответвление ведёт себя как чат, где пользователь написал первое сообщение: агент
+      // ответвления сразу берётся за работу, а исходный ход идёт дальше.
+      if (text) {
+        await this.deliver(fork, worker ? formatWorkerTask(caller.chat, text) : text)
+      }
+      return { chatId: fork.id, title: fork.title, worker }
+    },
+
     remove: async (caller, { chatIds }) => {
       const ids = Array.isArray(chatIds) ? [...new Set(chatIds.map(String))] : []
       if (ids.length === 0) {
@@ -509,7 +549,11 @@ export class OrchestrationServer {
   }
 
   /** Помощник вызывающего агента: удалять и прерывать можно только своих. */
-  private ownWorker(caller: ChatLocation, id: string, action: 'remove' | 'interrupt'): Chat {
+  private ownWorker(
+    caller: ChatLocation,
+    id: string,
+    action: 'remove' | 'interrupt' | 'fork'
+  ): Chat {
     const worker = this.services.store.findChat(id)?.chat
     if (!worker) {
       throw new CommandError(`Chat ${id} not found.`)

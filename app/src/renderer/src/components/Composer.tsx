@@ -89,7 +89,7 @@ export const Composer = memo(function Composer({
   onShowTasks,
   onSend
 }: ComposerProps) {
-  const { configureChat, removeChat } = useProjectsContext()
+  const { configureChat, removeChat, forkChat } = useProjectsContext()
   const catalog = useAgentCatalog(chat.agent)
   // Черновик хранится вне компонента: выгруженный чат не теряет набранное.
   const { text, attachments, pending, error, restored } = useComposerDraft(chat.id)
@@ -256,6 +256,66 @@ export const Composer = memo(function Composer({
     return argument.trim() ? `${prompt}\n\n${argument.trim()}` : prompt
   }
 
+  /**
+   * Сообщение не ушло: возвращаем его в поле чата `targetId`, чтобы не набирать заново. Если
+   * пользователь уже начал писать следующее, неотправленное встаёт перед ним.
+   */
+  const restoreUnsent = (
+    targetId: string,
+    value: string,
+    sent: readonly Attachment[],
+    error: string
+  ) =>
+    updateDraft(targetId, (draft) => ({
+      text: draft.text ? `${value}\n${draft.text}` : value,
+      attachments: [
+        ...sent,
+        ...draft.attachments.filter(
+          ({ path }) => !sent.some((attachment) => attachment.path === path)
+        )
+      ],
+      error
+    }))
+
+  const sendTo = (targetId: string, message: string, sent: readonly Attachment[]) => {
+    const pathsOf = (kind: Attachment['kind']) =>
+      sent.filter((attachment) => attachment.kind === kind).map(({ path }) => path)
+    return atox.conversations.send(targetId, message, {
+      images: pathsOf('image'),
+      files: pathsOf('file')
+    })
+  }
+
+  /**
+   * «/fork» — как «Fork chat» в меню чата: ответвление открывается сразу, и написанное после
+   * команды вместе с вложениями уходит ему первым сообщением. Исходный чат продолжает своё.
+   */
+  const fork = (value: string, message: string, sent: readonly Attachment[]) => {
+    update(() => ({ text: '', attachments: [] }))
+    forkChat(chat.id).then(
+      (forkId) => {
+        if (!message && sent.length === 0) {
+          return
+        }
+        sendTo(forkId, message, sent).catch((sendError: unknown) =>
+          restoreUnsent(
+            forkId,
+            message,
+            sent,
+            `Could not send the message: ${ipcErrorMessage(sendError)}`
+          )
+        )
+      },
+      (forkError: unknown) =>
+        restoreUnsent(
+          chat.id,
+          value,
+          sent,
+          `Could not fork the chat: ${ipcErrorMessage(forkError)}`
+        )
+    )
+  }
+
   const submit = (value: string) => {
     const message = expandTemplate(value.trim())
     if ((!message && attachments.length === 0) || pending.length > 0) {
@@ -263,29 +323,19 @@ export const Composer = memo(function Composer({
     }
     setError(null)
     onSend()
-    if (attachments.length > 0 || !runLocalCommand(message)) {
+    const [, typed, argument = ''] = COMMAND_LINE.exec(message) ?? []
+    if (typed === 'fork') {
+      fork(value, argument.trim(), attachments)
+    } else if (attachments.length > 0 || !runLocalCommand(message)) {
       const sent = attachments
-      const pathsOf = (kind: Attachment['kind']) =>
-        sent.filter((attachment) => attachment.kind === kind).map(({ path }) => path)
-      atox.conversations
-        .send(chat.id, message, {
-          images: pathsOf('image'),
-          files: pathsOf('file')
-        })
-        .catch((sendError: unknown) => {
-          // Сообщение не ушло: возвращаем его в поле, чтобы не набирать заново. Если пользователь
-          // уже начал писать следующее, неотправленное встаёт перед ним.
-          update((draft) => ({
-            text: draft.text ? `${value}\n${draft.text}` : value,
-            attachments: [
-              ...sent,
-              ...draft.attachments.filter(
-                ({ path }) => !sent.some((attachment) => attachment.path === path)
-              )
-            ],
-            error: `Could not send the message: ${ipcErrorMessage(sendError)}`
-          }))
-        })
+      sendTo(chat.id, message, sent).catch((sendError: unknown) =>
+        restoreUnsent(
+          chat.id,
+          value,
+          sent,
+          `Could not send the message: ${ipcErrorMessage(sendError)}`
+        )
+      )
       update(() => ({ text: '', attachments: [] }))
     } else {
       setText('')

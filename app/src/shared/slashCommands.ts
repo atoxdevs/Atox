@@ -2,7 +2,7 @@ import type { AgentCommand } from './conversation'
 
 /**
  * Команды, которые Atox выполняет сам, а не пишет агенту: меняют настройки чата, показывают
- * лимиты и контекст карточкой, начинают разговор заново или закрывают чат.
+ * лимиты и контекст карточкой, начинают разговор заново, ответвляют или закрывают чат.
  */
 export const LOCAL_COMMANDS: readonly AgentCommand[] = [
   { name: 'model', description: 'Choose the model for this chat', argumentHint: '[model]' },
@@ -10,6 +10,11 @@ export const LOCAL_COMMANDS: readonly AgentCommand[] = [
   { name: 'usage', description: 'Show plan usage limits' },
   { name: 'context', description: 'Show what fills the context window' },
   { name: 'clear', description: 'Start a new conversation in this chat' },
+  {
+    name: 'fork',
+    description: 'Fork this chat and open the fork; the message goes to the fork',
+    argumentHint: '[message]'
+  },
   { name: 'exit', description: 'Close this chat' }
 ]
 

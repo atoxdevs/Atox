@@ -366,9 +366,13 @@ export class ProjectStore {
   /**
    * Создаёт ответвление чата: тот же агент, модель, папка и учётная запись GitHub. Оно
    * встаёт в конец группы исходного чата, а ответвление ответвления — рядом с ним, под тем
-   * же чатом: глубже одного уровня список не растёт.
+   * же чатом: глубже одного уровня список не растёт. `title` — название, которое дал агент;
+   * `workerOf` — ответвление становится помощником этого чата, а не просто ответвлением.
    */
-  createForkChat(sourceChatId: string): ChatLocation {
+  createForkChat(
+    sourceChatId: string,
+    { title, workerOf }: { title?: string; workerOf?: string } = {}
+  ): ChatLocation {
     const location = this.findChat(sourceChatId)
     if (!location) {
       throw new Error(`Chat ${sourceChatId} not found`)
@@ -376,10 +380,11 @@ export class ProjectStore {
     const { project, chat: source } = location
     const chat: Chat = {
       ...newChat(project, source.agent),
-      title: `${source.title}${FORK_TITLE_SUFFIX}`,
+      title: title?.trim() || `${source.title}${FORK_TITLE_SUFFIX}`,
       hasCustomTitle: true,
-      parentChatId: source.parentChatId ?? source.id,
-      fork: true,
+      ...(workerOf
+        ? { parentChatId: workerOf }
+        : { parentChatId: source.parentChatId ?? source.id, fork: true as const }),
       ...(source.model && { model: source.model }),
       ...(source.effort && { effort: source.effort }),
       ...(source.serviceTier && { serviceTier: source.serviceTier }),
