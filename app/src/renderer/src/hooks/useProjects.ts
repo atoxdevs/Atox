@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentId } from '../../../shared/agents'
 import type { ChatConfiguration } from '../../../shared/conversation'
-import { moveChatGroup, moveProjectInSpace, topLevelChats } from '../../../shared/chats'
+import { chatSiblings, moveChatGroup, moveProjectInSpace, topLevelChats } from '../../../shared/chats'
 import type { Project, Space } from '../../../shared/models'
 import type { ProjectColor } from '../../../shared/projectColors'
 import type { ProjectIcon } from '../../../shared/projectIcons'
@@ -470,9 +470,10 @@ export function useProjects(): { state: ProjectsState; actions: ProjectActions }
   const moveChatBy = useCallback(
     async (chatId: string, delta: number) => {
       for (const project of projectsRef.current) {
-        const index = topLevelChats(project.chats).findIndex(({ id }) => id === chatId)
-        if (index >= 0) {
-          return moveChat(chatId, index + delta)
+        const chat = project.chats.find(({ id }) => id === chatId)
+        if (chat) {
+          // Среди чатов своего списка: дочерний сдвигается под своим чатом.
+          return moveChat(chatId, chatSiblings(project.chats, chat).indexOf(chat) + delta)
         }
       }
     },

@@ -124,8 +124,15 @@ export const ChatItem = memo(function ChatItem({
             inert={!workersExpanded}
           >
             <ul>
-              {workers.map((worker) => (
-                <WorkerItem key={worker.id} chat={worker} {...rowSelection(worker.id)} />
+              {workers.map((worker, index) => (
+                <WorkerItem
+                  key={worker.id}
+                  chat={worker}
+                  {...rowSelection(worker.id)}
+                  // Закреплённые наверху списка: сдвигаются только среди закреплённых.
+                  canMoveUp={Boolean(worker.pinned) && index > 0}
+                  canMoveDown={Boolean(worker.pinned && workers[index + 1]?.pinned)}
+                />
               ))}
             </ul>
           </div>
@@ -145,7 +152,12 @@ interface RowSelection {
   canOpenBeside: boolean
 }
 
-function WorkerItem({ chat, ...selection }: { chat: Chat } & RowSelection) {
+function WorkerItem({
+  chat,
+  canMoveUp,
+  canMoveDown,
+  ...selection
+}: { chat: Chat; canMoveUp: boolean; canMoveDown: boolean } & RowSelection) {
   const [renaming, setRenaming] = useState(false)
   return (
     <li>
@@ -153,6 +165,8 @@ function WorkerItem({ chat, ...selection }: { chat: Chat } & RowSelection) {
         chat={chat}
         {...selection}
         compact
+        canMoveUp={canMoveUp}
+        canMoveDown={canMoveDown}
         renaming={renaming}
         onRenamingChange={setRenaming}
       />
@@ -171,7 +185,7 @@ interface ChatRowProps extends RowSelection {
   onRenamingChange(renaming: boolean): void
   /** Обработчики перетаскивания: строку чата верхнего уровня можно тянуть. */
   dragHandleProps?: ReturnType<typeof useSortableItem>['handleProps']
-  /** Закреплённый чат можно сдвинуть выше или ниже среди закреплённых. */
+  /** Закреплённый чат можно сдвинуть выше или ниже среди закреплённых своего списка. */
   canMoveUp?: boolean
   canMoveDown?: boolean
 }
@@ -215,19 +229,17 @@ function ChatRow({
           icon: <LayoutDashboard />
         },
         { type: 'separator' },
-        ...(compact
-          ? []
-          : chat.pinned
-            ? [
-                { action: 'unpin' as const, label: 'Unpin', icon: <PinOff /> },
-                ...(canMoveUp
-                  ? [{ action: 'move-up' as const, label: 'Move Up', icon: <ArrowUp /> }]
-                  : []),
-                ...(canMoveDown
-                  ? [{ action: 'move-down' as const, label: 'Move Down', icon: <ArrowDown /> }]
-                  : [])
-              ]
-            : [{ action: 'pin' as const, label: 'Pin', icon: <Pin /> }]),
+        ...(chat.pinned
+          ? [
+              { action: 'unpin' as const, label: 'Unpin', icon: <PinOff /> },
+              ...(canMoveUp
+                ? [{ action: 'move-up' as const, label: 'Move Up', icon: <ArrowUp /> }]
+                : []),
+              ...(canMoveDown
+                ? [{ action: 'move-down' as const, label: 'Move Down', icon: <ArrowDown /> }]
+                : [])
+            ]
+          : [{ action: 'pin' as const, label: 'Pin', icon: <Pin /> }]),
         { action: 'rename', label: 'Rename', icon: <Pencil /> },
         { action: 'fork', label: 'Fork chat', icon: <GitFork /> },
         { type: 'separator' },
@@ -269,7 +281,7 @@ function ChatRow({
     <span className="row__label">{chat.title}</span>
   )
   const pinnedTitle =
-    !compact && chat.pinned ? (
+    chat.pinned ? (
       <span className="pinned-title">
         <Pin className="pin-mark" aria-label="Pinned" />
         {title}

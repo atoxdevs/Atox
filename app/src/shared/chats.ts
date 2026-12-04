@@ -52,21 +52,47 @@ export function insertTopLevelChat(chats: readonly Chat[], chat: Chat, workers: 
 }
 
 /**
- * Закрепляет чат верхнего уровня — в конец закреплённых — или открепляет — наверх остальных.
- * Помощники переезжают вместе с ним. `null` — менять нечего.
+ * Чаты одного списка с этим: чаты верхнего уровня проекта или дочерние чаты того же чата.
+ * Закрепляются и переставляются чаты только среди своего списка.
+ */
+export function chatSiblings(chats: readonly Chat[], chat: Chat): Chat[] {
+  return chat.parentChatId === undefined
+    ? topLevelChats(chats)
+    : workerChats(chats, chat.parentChatId)
+}
+
+/**
+ * Список, где дочерние чаты `parentChatId` идут в порядке `children`, а остальное на месте.
+ * Порядок дочерних чатов — их порядок в общем списке.
+ */
+function withChildren(chats: readonly Chat[], parentChatId: string, children: Chat[]): Chat[] {
+  return withWorkers(
+    [...chats.filter((chat) => chat.parentChatId !== parentChatId), ...children],
+    topLevelChats(chats)
+  )
+}
+
+/**
+ * Закрепляет чат — в конец закреплённых своего списка — или открепляет — наверх остальных.
+ * Чат верхнего уровня переезжает с помощниками; дочерний закрепляется наверху своего чата и
+ * из-под него не уходит. `null` — менять нечего.
  */
 export function pinChatInList(chats: readonly Chat[], chatId: string, pinned: boolean): Chat[] | null {
   const chat = chats.find(({ id }) => id === chatId)
-  if (!chat || isWorkerChat(chat) || Boolean(chat.pinned) === pinned) {
+  if (!chat || Boolean(chat.pinned) === pinned) {
     return null
   }
   const { pinned: _pinned, ...unpinned } = chat
   const changed: Chat = pinned ? { ...chat, pinned: true } : unpinned
-  const others = topLevelChats(chats).filter(({ id }) => id !== chatId)
+  const others = chatSiblings(chats, chat).filter(({ id }) => id !== chatId)
   const at = pinnedCount(others)
+  const reordered = [...others.slice(0, at), changed, ...others.slice(at)]
+  if (chat.parentChatId !== undefined) {
+    return withChildren(chats, chat.parentChatId, reordered)
+  }
   return withWorkers(
     chats.map((other) => (other.id === chatId ? changed : other)),
-    [...others.slice(0, at), changed, ...others.slice(at)]
+    reordered
   )
 }
 
@@ -76,27 +102,33 @@ export function insertWorkerChat(chats: readonly Chat[], worker: Chat): Chat[] {
 }
 
 /**
- * Переносит чат верхнего уровня на позицию `toIndex` среди таких же чатов; помощники
- * переезжают вместе с ним. `null` — переносить нечего.
+ * Переносит чат на позицию `toIndex` среди чатов его списка (`chatSiblings`): чат верхнего
+ * уровня — вместе с помощниками, дочерний — под тем же чатом. Закреплённые остаются наверху
+ * списка. `null` — переносить нечего.
  */
 export function moveChatGroup(
   chats: readonly Chat[],
   chatId: string,
   toIndex: number
 ): Chat[] | null {
-  const topLevel = topLevelChats(chats)
-  const fromIndex = topLevel.findIndex(({ id }) => id === chatId)
-  const chat = topLevel[fromIndex]
+  const chat = chats.find(({ id }) => id === chatId)
   if (!chat) {
     return null
   }
-  const moved = moveItem(topLevel, fromIndex, clampToGroup(topLevel, chat, toIndex, samePinning))
-  return moved && withWorkers(chats, moved)
+  const siblings = chatSiblings(chats, chat)
+  const fromIndex = siblings.indexOf(chat)
+  const moved = moveItem(siblings, fromIndex, clampToGroup(siblings, chat, toIndex, samePinning))
+  if (!moved) {
+    return null
+  }
+  return chat.parentChatId === undefined
+    ? withWorkers(chats, moved)
+    : withChildren(chats, chat.parentChatId, moved)
 }
 
 /**
- * Чаты без удалённого; его помощники и ответвления становятся обычными чатами. Они остаются
- * на месте, а у закреплённого чата — уходят под закреплённые: сами они не закреплены.
+ * Чаты без удалённого; его помощники и ответвления становятся обычными незакреплёнными чатами.
+ * Они остаются на месте, а у закреплённого чата — уходят под закреплённые.
  */
 export function removeChatFromList(chats: readonly Chat[], chatId: string): Chat[] {
   const remaining = chats.flatMap((chat) => {
@@ -104,7 +136,8 @@ export function removeChatFromList(chats: readonly Chat[], chatId: string): Chat
       return []
     }
     if (chat.parentChatId === chatId) {
-      const { parentChatId: _parent, fork: _fork, ...rest } = chat
+      // Закреплён он был под своим чатом, а не наверху проекта.
+      const { parentChatId: _parent, fork: _fork, pinned: _pinned, ...rest } = chat
       return [rest]
     }
     return [chat]
