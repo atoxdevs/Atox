@@ -233,8 +233,14 @@ export function SpacePicker() {
               onContextMenu={(event) => void openMenu(space, event)}
             >
               <span className="space-tab__dot" aria-hidden />
-              <span className="space-tab__name">{space.name}</span>
-              {status !== 'idle' && <StatusDot status={status} />}
+              <span
+                className="space-tab__name"
+                data-working={status === 'working' || undefined}
+              >
+                {space.name}
+              </span>
+              {/* Работающее пространство отмечает пульсирующее название, без кружка. */}
+              {status !== 'idle' && status !== 'working' && <StatusDot status={status} />}
             </button>
           )
         })}

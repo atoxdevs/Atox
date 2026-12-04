@@ -794,6 +794,30 @@ ul {
   background: var(--color-active);
 }
 
+/*
+ * В пространстве работает агент: пульсирует само название, как кружок у строки чата. Пульсация
+ * перерисовывает окно на каждом кадре, поэтому идёт, только пока окно в фокусе.
+ */
+.space-tab__name[data-working] {
+  animation: space-tab-working 1.2s ease-in-out infinite;
+}
+
+:root[data-window-focused='false'] .space-tab__name[data-working] {
+  animation: none;
+}
+
+@keyframes space-tab-working {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .space-tab__name[data-working] {
+    animation: none;
+  }
+}
+
 .space-tab__dot {
   width: calc(var(--status-dot-size) - 2px);
   height: calc(var(--status-dot-size) - 2px);
