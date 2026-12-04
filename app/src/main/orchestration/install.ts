@@ -35,7 +35,7 @@ ELECTRON_RUN_AS_NODE=1 exec ${quoteShell(executablePath)} ${quoteShell(scriptPat
 
 const SKILL = `---
 name: atox
-description: Delegate work to other coding agents (Claude Code, Codex) that run in parallel Atox chats, and talk to them. Use inside Atox (the ATOX_CHAT_ID environment variable is set) when the user asks to hand a task to another agent, run agents in parallel, or get a second opinion from Codex or Claude; also use it when you are an Atox worker that must report back.
+description: Delegate work to other coding agents (Claude Code, Codex) that run in parallel Atox chats, and talk to them. Use inside Atox (the ATOX_CHAT_ID environment variable is set) when the user asks to hand a task to another agent, run agents in parallel, get a second opinion from Codex or Claude, or fork the chat to explore an alternative in parallel; also use it when you are an Atox worker that must report back.
 ---
 
 # Atox agents
@@ -54,6 +54,10 @@ atox send <worker-chat-id> "<message>"       # follow-up or answer to a worker's
 atox send --now <worker-chat-id> "<message>" # interrupt the worker's turn and give it the message right away
 atox interrupt <worker-chat-id>              # stop the worker's current turn; chat and context stay
 atox remove <worker-chat-id> [...]           # stop workers and remove their chats
+atox fork "<message>"                         # fork your own chat; the fork starts on the message, you keep working
+atox fork --title "Try Redis" "<message>"     # same, with a title for the fork
+atox fork <worker-chat-id> "<message>"       # fork one of your workers
+atox fork --as-worker "<task>"               # the fork becomes your worker and reports back
 atox send parent "<question>"                # worker: ask the agent that started you
 atox report "<summary>"                      # worker: final result, exactly once
 \`\`\`
@@ -79,6 +83,16 @@ atox report "<summary>"                      # worker: final result, exactly onc
 - Also remove a worker you started by mistake, or one the user no longer needs. Removing stops the agent and deletes its chat; this cannot be undone.
 - Remove a worker that is still working only when the user asks or the task was started by mistake: its unfinished work is lost.
 - Take the ids from \`atox workers\`. You can remove only your own workers.
+
+## Forking
+
+\`atox fork\` copies a conversation into a new chat under the original: the fork knows everything said so far and then goes its own way. Use it to explore an alternative approach in parallel without losing the current context: try a second design, a riskier refactor or another fix while you continue the first one here. It is cheaper than \`atox start\` when the task needs what this conversation already knows, since you do not have to write a self-contained task.
+
+- \`atox fork "<message>"\` forks your own chat. The message is the fork's first turn and it starts right away; your own turn is not interrupted, so keep working. In the fork your current turn is cut off at the fork point, and the fork is told so. Write the message as an instruction to that copy of yourself: what to do differently there.
+- Without a message the fork waits for the user. Prints the new chat id; \`--title\` names the fork.
+- A fork is an independent chat, not your worker: you cannot message it and it does not report to you; the user reads it. Add \`--as-worker\` (with a task) to make it your worker instead: it reports back like one from \`atox start\`, and you manage it with \`atox send\`, \`atox interrupt\` and \`atox remove\`. Workers cannot use \`--as-worker\`.
+- \`atox fork <worker-chat-id> "<message>"\` forks one of your own workers, for example to try another approach with its context. Only your own workers.
+- Fork only when the user asks, or when a parallel alternative clearly helps the user. Do not fork to wait or to work around a problem in this chat.
 
 ## As a worker
 

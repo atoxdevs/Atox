@@ -81,27 +81,66 @@ export interface ForkOrigin {
    * как при смене агента. Хранится с ответвлением, чтобы пережить перезапуск Atox.
    */
   replayFrom?: AgentId
+  /**
+   * Ответвление сделал агент командой `atox fork` и первое сообщение написал он, а не
+   * пользователь: `self` — агент исходного чата, `parent` — агент, запустивший исходный чат
+   * помощником. Нет — ответвил пользователь.
+   */
+  requestedBy?: 'self' | 'parent'
+  /**
+   * Исходный чат был помощником, а ответвление — нет: в разговоре агента осталось задание
+   * отчитаться, но `atox report` и `atox send parent` здесь не работают.
+   */
+  leftWorker?: true
+}
+
+/** Кто написал сообщение, перед которым идёт пояснение. */
+function messageAuthor({ requestedBy }: ForkOrigin): string {
+  return requestedBy === 'self'
+    ? 'the message you wrote for this fork'
+    : requestedBy === 'parent'
+      ? 'the message from that agent'
+      : "the user's message"
 }
 
 /**
- * Пояснение агенту ответвлённого чата перед первым сообщением пользователя. Без него агент,
- * чей ход оборвало ответвление, принимается выяснять, почему работа остановилась, и повторять её.
+ * Пояснение агенту ответвлённого чата перед первым сообщением. Без него агент, чей ход
+ * оборвало ответвление, принимается выяснять, почему работа остановилась, и повторять её.
  */
-export function forkNote({ title, midTurn }: ForkOrigin): string {
+export function forkNote(origin: ForkOrigin): string {
+  const { title, midTurn, requestedBy, leftWorker } = origin
   const source = `“${title}”`
-  return midTurn
-    ? `[Atox] This chat is a fork of ${source}, made while you were in the middle of a turn. ` +
-        'The original chat continues that work on its own. In this fork the turn was cut off ' +
-        'at the fork point: tool calls that were running did not finish here, and their ' +
-        "results are missing on purpose. Don't investigate why the work stopped and don't " +
-        "redo it unless the user asks; follow the user's message below."
-    : `[Atox] This chat is a fork of ${source}, made after your last reply; the original chat ` +
-        "continues separately. Follow the user's message below."
+  const when = midTurn ? 'while you were in the middle of a turn' : 'after your last reply'
+  const made =
+    requestedBy === 'self'
+      ? `that you made yourself with "atox fork" ${midTurn ? 'in the middle of a turn' : when}`
+      : requestedBy === 'parent'
+        ? `, made with "atox fork" by the agent that started that chat as its worker, ${when}`
+        : `, made ${when}`
+  const intro = `[Atox] This chat is a fork of ${source}${made.startsWith(',') ? '' : ' '}${made}`
+  // Своё ответвление агент делает посреди хода: команда `atox fork` в этой копии не доработала.
+  const running =
+    requestedBy === 'self'
+      ? 'tool calls that were running, including that "atox fork" command,'
+      : 'tool calls that were running'
+  const asker = requestedBy ? 'you are asked' : 'the user asks'
+  const note = midTurn
+    ? `${intro}. The original chat continues that work on its own. In this fork the turn ` +
+      `was cut off at the fork point: ${running} did not finish here, and their results are ` +
+      "missing on purpose. Don't investigate why the work stopped and don't redo it unless " +
+      `${asker}; follow ${messageAuthor(origin)} below.`
+    : `${intro}; the original chat continues separately. ` +
+      `Follow ${messageAuthor(origin)} below.`
+  return leftWorker
+    ? `${note} This fork is not a worker: "atox report" and "atox send parent" do not work ` +
+        'here, and your replies go to the user.'
+    : note
 }
 
 /** Сообщение, перед которым идёт пояснение об ответвлении. */
 export function withForkNote(origin: ForkOrigin, message: string): string {
-  return `${forkNote(origin)}\n\nThe user's message:\n${message}`
+  const author = messageAuthor(origin)
+  return `${forkNote(origin)}\n\n${author[0]!.toUpperCase()}${author.slice(1)}:\n${message}`
 }
 
 /** Пояснение об ответвлении из файла чата: повреждённое просто не уходит агенту. */
@@ -112,6 +151,10 @@ export function isForkOrigin(value: unknown): value is ForkOrigin {
     origin !== null &&
     typeof origin.title === 'string' &&
     typeof origin.midTurn === 'boolean' &&
-    (origin.replayFrom === undefined || isAgentId(origin.replayFrom))
+    (origin.replayFrom === undefined || isAgentId(origin.replayFrom)) &&
+    (origin.requestedBy === undefined ||
+      origin.requestedBy === 'self' ||
+      origin.requestedBy === 'parent') &&
+    (origin.leftWorker === undefined || origin.leftWorker === true)
   )
 }

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { findAgent, type AgentId } from '../../shared/agents'
+import { workerParentId } from '../../shared/chats'
 import type { MessageAttachments } from '../../shared/attachments'
 import {
   AGENT_LISTS_TTL_MS,
@@ -830,8 +831,19 @@ export class ConversationManager {
    * (сессии Claude, треда Codex), так что агент помнит всё сказанное и дальше работает
    * независимо. Если агент не смог скопировать разговор, первое сообщение ответвления
    * получит переписку, как при смене агента: чат всё равно оказывается рабочим.
+   *
+   * `requestedBy` — ответвление сделал агент командой `atox fork` и сам напишет ему первое
+   * сообщение: пояснение говорит агенту ответвления, от кого оно. `workerOf` — ответвление
+   * становится помощником этого чата.
    */
-  async fork(sourceChatId: string): Promise<ChatLocation> {
+  async fork(
+    sourceChatId: string,
+    {
+      title,
+      workerOf,
+      requestedBy
+    }: { title?: string; workerOf?: string; requestedBy?: ForkOrigin['requestedBy'] } = {}
+  ): Promise<ChatLocation> {
     const source = await this.conversation(sourceChatId)
     const location = this.findChat(sourceChatId)
     // Лента снимается до копирования разговора: агент не знает меньше, чем показано.
@@ -853,7 +865,9 @@ export class ConversationManager {
       }
     }
     // Исходный чат могли удалить, пока агент копировал разговор.
-    const forked = this.services.store.createForkChat(sourceChatId)
+    const forked = this.services.store.createForkChat(sourceChatId, { title, workerOf })
+    // Помощник, ответвлённый не помощником, — уже ничей: отчитываться ему некому.
+    const leftWorker = Boolean(workerParentId(location.chat)) && !workerParentId(forked.chat)
     const talked = sessionId !== null || items.some(({ kind }) => kind === 'user')
     // Не скопированный разговор агент получит пересказом — как при смене агента.
     const replayFrom =
@@ -871,7 +885,13 @@ export class ConversationManager {
       // Агент ответвления узнаёт о нём с первым сообщением; иначе оборванный ход он примет за
       // сбой и начнёт выяснять, почему работа встала.
       ...(talked && {
-        forkedFrom: { title: location.chat.title, midTurn, ...(replayFrom && { replayFrom }) }
+        forkedFrom: {
+          title: location.chat.title,
+          midTurn,
+          ...(replayFrom && { replayFrom }),
+          ...(requestedBy && { requestedBy }),
+          ...(requestedBy && leftWorker && { leftWorker: true as const })
+        }
       })
     })
     return forked
