@@ -37,6 +37,7 @@ import type { AccountIdentity } from '../../shared/accounts'
 import { AsyncQueue } from './asyncQueue'
 import { isAuthError } from './authErrors'
 import { toCatalog } from './claudeCatalog'
+import { listChromeBrowsers, reconnectChrome, selectChromeBrowser } from './claudeChrome'
 import { readClaudeCommandFiles } from './claudeCommandFiles'
 import { readClaudeMcpServers, readClaudePlugins, readClaudeSkills } from './claudeIntegrations'
 import { namesAnotherAccount, remoteMessageText } from './claudeRemoteControl'
@@ -96,7 +97,7 @@ const INTERNAL_COMMAND_PREFIX = '__'
  * Команды, которые Claude Code отдаёт в список, но через SDK они только отвечают, что не
  * работают: «wizard has been removed», «not available in the Agent SDK», «isn't available here».
  */
-const UNAVAILABLE_COMMANDS: ReadonlySet<string> = new Set(['agents', 'fast', 'focus'])
+const UNAVAILABLE_COMMANDS: ReadonlySet<string> = new Set(['agents', 'fast', 'focus', 'chrome'])
 
 /**
  * Встроенные субагенты Claude работают невидимо для пользователя. В Atox помощники запускаются
@@ -119,7 +120,7 @@ const ATOX_SYSTEM_PROMPT =
 
 /**
  * Команды Claude Code, которые работают только в терминале: Agent SDK их не отдаёт, а сообщение
- * `/login` или `/remote-control` модель восприняла бы как обычный текст. Atox выполняет их сам.
+ * `/login`, `/chrome` или `/remote-control` модель восприняла бы как обычный текст. Atox выполняет их сам.
  */
 const ATOX_COMMANDS: readonly AgentCommand[] = [
   {
@@ -127,7 +128,12 @@ const ATOX_COMMANDS: readonly AgentCommand[] = [
     description: 'Continue this chat from the Claude app on your phone',
     argumentHint: '[off]'
   },
-  { name: 'login', description: 'Sign in to your Claude account in the browser' }
+  { name: 'login', description: 'Sign in to your Claude account in the browser' },
+  {
+    name: 'chrome',
+    description: 'Choose a connected browser for this Claude chat',
+    argumentHint: '[reconnect]'
+  }
 ]
 
 /**
@@ -176,13 +182,19 @@ function isBridgeState(message: unknown): message is BridgeState {
 /** Сколько ждать, пока человек пройдёт вход в браузере; потом процесс входа закрывается. */
 const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000
 
-type LocalCommand = { name: 'remote-control'; off: boolean } | { name: 'login' }
+type LocalCommand =
+  | { name: 'remote-control'; off: boolean }
+  | { name: 'login' }
+  | { name: 'chrome'; reconnect: boolean }
 
-/** Распознаёт сообщение, которое целиком является командой Atox: `/remote-control`, `/rc`, `/login`. */
+/** Распознаёт сообщение, которое целиком является командой Atox. */
 function parseLocalCommand(text: string): LocalCommand | null {
   const [name, ...rest] = text.trim().split(/\s+/)
   if (name === '/remote-control' || name === '/rc') {
     return { name: 'remote-control', off: rest[0]?.toLowerCase() === 'off' }
+  }
+  if (name === '/chrome' && (rest.length === 0 || (rest.length === 1 && rest[0] === 'reconnect'))) {
+    return { name: 'chrome', reconnect: rest.length === 1 }
   }
   return name === '/login' && rest.length === 0 ? { name: 'login' } : null
 }
@@ -728,7 +740,27 @@ class ClaudeSession implements AgentSession {
     this.events.item({ kind: 'assistant', id, text, commandOutput: true })
   }
 
+  private chromeCommand: AbortController | undefined
+
   private async runLocalCommand(command: LocalCommand): Promise<void> {
+    if (command.name === 'chrome') {
+      const controller = new AbortController()
+      this.chromeCommand?.abort()
+      this.chromeCommand = controller
+      try {
+        await this.chooseChromeBrowser(command.reconnect, controller.signal)
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          this.showCommandOutput(errorMessage(error))
+        }
+      } finally {
+        if (this.chromeCommand === controller) {
+          this.chromeCommand = undefined
+          if (!controller.signal.aborted) this.events.turnFinished()
+        }
+      }
+      return
+    }
     try {
       if (command.name === 'remote-control') {
         await this.toggleRemoteControl(command.off)
@@ -740,6 +772,51 @@ class ClaudeSession implements AgentSession {
     } finally {
       this.events.turnFinished()
     }
+  }
+
+  private async chooseChromeBrowser(reconnect: boolean, signal: AbortSignal): Promise<void> {
+    if (reconnect) {
+      await reconnectChrome(this.session, signal)
+      if (signal.aborted) return
+    }
+    const browsers = await listChromeBrowsers(this.session, signal)
+    if (signal.aborted) return
+    if (browsers.length === 0) {
+      this.showCommandOutput('Claude Code found no connected browsers. Try `/chrome reconnect`.')
+      return
+    }
+    const fieldId = 'browser'
+    const answer = await this.requests.ask(
+      {
+        kind: 'question',
+        title: 'Choose a browser for this chat',
+        fields: [
+          {
+            id: fieldId,
+            label: 'Browser',
+            type: 'choice',
+            required: true,
+            options: browsers.map((browser) => ({
+              value: browser.deviceId,
+              label: browser.name,
+              description: [
+                typeof browser.osPlatform === 'string' ? browser.osPlatform : undefined,
+                browser.onThisComputer === true ? 'This computer' : undefined,
+                browser.inUse === true ? 'In use' : undefined
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            }))
+          }
+        ]
+      },
+      signal
+    )
+    if (signal.aborted || !answer?.accepted) return
+    const selected = browsers.find(({ deviceId }) => deviceId === answer.values?.[fieldId])
+    if (!selected) return
+    await selectChromeBrowser(this.session, selected.deviceId, signal)
+    if (!signal.aborted) this.showCommandOutput('Browser selected.')
   }
 
   /**
@@ -830,6 +907,13 @@ class ClaudeSession implements AgentSession {
   }
 
   async interrupt(): Promise<void> {
+    if (this.chromeCommand) {
+      this.chromeCommand.abort()
+      this.chromeCommand = undefined
+      // Менеджер завершит ход после того, как выставит таймер прерывания.
+      queueMicrotask(() => this.events.turnFinished())
+      return
+    }
     this.interrupted = true
     this.requests.cancelAll()
     await this.session.interrupt()
@@ -864,6 +948,7 @@ class ClaudeSession implements AgentSession {
   }
 
   close(): void {
+    this.chromeCommand?.abort()
     this.requests.cancelAll()
     this.input.end()
     this.session.close()
@@ -963,6 +1048,7 @@ class ClaudeSession implements AgentSession {
     } catch (error) {
       this.reportError(errorMessage(error))
     } finally {
+      this.chromeCommand?.abort()
       this.requests.cancelAll()
       this.events.closed()
     }
