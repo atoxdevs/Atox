@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import {
   Archive,
   ChartNoAxesColumn,
+  Globe,
   Keyboard,
   Palette,
   Plug,
@@ -23,6 +24,7 @@ import { AgentCliSettings } from './AgentCliSettings'
 import { AgentIntegrations } from './AgentIntegrations'
 import { ArchivedChats } from './ArchivedChats'
 import { BoardSettings } from './BoardSettings'
+import { ChromeSettings } from './ChromeSettings'
 import { CommandSettings } from './CommandSettings'
 import { GitHubMark } from './GitHubMark'
 import { GitHubSettings } from './GitHubSettings'
@@ -32,7 +34,7 @@ import { ShortcutList } from './ShortcutList'
 import { UsageSettings } from './UsageSettings'
 
 export type SettingsSection =
-  'general' | 'appearance' | 'shortcuts' | 'cli' | 'accounts' | 'usage' | 'board' | 'commands' | 'github' | 'archived' | IntegrationKind
+  'general' | 'appearance' | 'shortcuts' | 'cli' | 'chrome' | 'accounts' | 'usage' | 'board' | 'commands' | 'github' | 'archived' | IntegrationKind
 
 interface SectionItem {
   id: SettingsSection
@@ -64,6 +66,10 @@ const SECTION_GROUPS: ReadonlyArray<{ title?: string; items: ReadonlyArray<Secti
       { id: 'skills', label: 'Skills', icon: Sparkles },
       { id: 'mcp', label: 'MCP', icon: Plug }
     ]
+  },
+  {
+    title: 'Browser',
+    items: [{ id: 'chrome', label: 'Chrome', icon: Globe }]
   },
   {
     title: 'Account',
@@ -179,6 +185,8 @@ export function SettingsView({ initialSection, onClose }: SettingsViewProps) {
               <ArchivedChats />
             ) : section === 'cli' ? (
               <AgentCliSettings />
+            ) : section === 'chrome' ? (
+              <ChromeSettings />
             ) : (
               <AgentIntegrations
                 // Фильтр у каждого раздела свой.

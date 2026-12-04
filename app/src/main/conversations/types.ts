@@ -23,6 +23,11 @@ export interface AgentLaunch {
   env: Record<string, string>
   /** Папка, в которой работает агент. */
   cwd: string
+  /**
+   * Окружение, с которым запускается Claude in Chrome, когда для Chrome выбран другой
+   * аккаунт, чем у чата; нет — Chrome работает под аккаунтом чата.
+   */
+  chromeEnv?: Record<string, string>
 }
 
 export interface SessionOptions extends AgentLaunch {

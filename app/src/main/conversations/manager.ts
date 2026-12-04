@@ -40,7 +40,7 @@ import type { AccountService } from '../accounts/service'
 import type { AgentDetector } from '../agents'
 import type { ChatLocation, ProjectStore } from '../store'
 import type { TokenCounts } from '../../shared/tokenSpend'
-import { limitsKey } from '../../shared/accounts'
+import { limitsKey, mainAccountId } from '../../shared/accounts'
 import { errorMessage } from './display'
 import { forkNote, handoffMessage, withForkNote, type ForkOrigin } from './handoff'
 import { PromiseCache } from './promiseCache'
@@ -240,6 +240,11 @@ export interface ConversationServices {
   inFlight: InFlightStore
   /** Неотправленные сообщения чатов: удаляются вместе с чатом. */
   drafts?: Pick<DraftStore, 'delete'>
+  /**
+   * Аккаунт Claude, под которым работает Claude in Chrome во всех чатах (`mainAccountId` —
+   * основной); `null` — у каждого чата под его собственным аккаунтом.
+   */
+  chromeAccount?(): string | null
   /** Окружение процесса агента; с `chatId` — с переменными для команды `atox` этого чата. */
   environment(chatId?: string): Promise<Record<string, string>>
   onEvent(event: ConversationEvent): void
@@ -2248,11 +2253,42 @@ export class ConversationManager {
       )
     }
     const env = await this.services.environment(chatId)
+    const chromeEnv = chatId ? await this.chromeEnvironment(agent, account, env) : undefined
     return {
       executable,
       cwd,
-      env: { ...env, ...(await this.services.accounts.environmentFor(agent, account, env)) }
+      env: { ...env, ...(await this.services.accounts.environmentFor(agent, account, env)) },
+      ...(chromeEnv && { chromeEnv })
     }
+  }
+
+  /**
+   * Окружение Claude in Chrome, если для Chrome выбран аккаунт, отличный от аккаунта чата
+   * (`account`, без него — основной). Выбранного аккаунта больше нет — Chrome работает под
+   * аккаунтом чата, как без выбора.
+   */
+  private async chromeEnvironment(
+    agent: AgentId,
+    account: string | undefined,
+    env: Record<string, string>
+  ): Promise<Record<string, string> | undefined> {
+    const chosen = agent === 'claude' ? (this.services.chromeAccount?.() ?? null) : null
+    if (chosen === null) {
+      return undefined
+    }
+    if (chosen === mainAccountId(agent)) {
+      // Основной аккаунт — окружение без папки дополнительного, как в терминале.
+      return account ? env : undefined
+    }
+    if (chosen === account || !this.services.accounts.has(agent, chosen)) {
+      return undefined
+    }
+    return { ...env, ...(await this.services.accounts.environmentFor(agent, chosen, env)) }
+  }
+
+  /** Для Claude in Chrome выбрали другой аккаунт: сессии Claude перезапускаются с ним. */
+  chromeAccountChanged(): void {
+    this.restartSessions('claude')
   }
 
   /** Лимиты подписки аккаунта агента без сессии чата — отдельным процессом агента. */

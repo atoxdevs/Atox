@@ -102,7 +102,11 @@ function normalize(settings: Settings): Settings {
     boardReviewer: parseTaskAgent(settings.boardReviewer) ?? DEFAULT_SETTINGS.boardReviewer,
     boardMaxRounds: clampInteger(settings.boardMaxRounds, BOARD_ROUNDS),
     boardPollSeconds: clampInteger(settings.boardPollSeconds, BOARD_POLL_SECONDS),
-    promptTemplates: parsePromptTemplates(settings.promptTemplates)
+    promptTemplates: parsePromptTemplates(settings.promptTemplates),
+    claudeChromeAccount:
+      typeof settings.claudeChromeAccount === 'string' && settings.claudeChromeAccount !== ''
+        ? settings.claudeChromeAccount
+        : null
   }
 }
 
