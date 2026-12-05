@@ -9,6 +9,8 @@ import {
   shell as electronShell
 } from 'electron'
 import { AccountService } from './accounts/service'
+import { probeChrome } from './chrome/probe'
+import { ChromeService } from './chrome/service'
 import { AgentCliService } from './agentCli'
 import { AgentDetector } from './agents'
 import { WorkingTreeReader } from './changes'
@@ -35,6 +37,7 @@ import { CanvasService } from './canvas/service'
 import {
   broadcastAccounts,
   broadcastAgentCli,
+  broadcastChrome,
   broadcastBoard,
   broadcastCanvas,
   broadcastGitBranches,
@@ -83,6 +86,8 @@ const TOKEN_SPEND_FILE_NAME = 'token-spend.json'
 const PLAN_LIMITS_FILE_NAME = 'plan-limits.json'
 const PLAN_LIMITS_LOG_NAME = 'plan-limits.log'
 const ACCOUNTS_FILE_NAME = 'accounts.json'
+/** Через какой аккаунт Claude работает расширение Claude in Chrome. */
+const CHROME_FILE_NAME = 'chrome.json'
 /** PATH последнего удачного чтения оболочки входа и журнал неудачных чтений. */
 const SHELL_PATH_FILE_NAME = 'shell-path.json'
 const SHELL_LOG_FILE_NAME = 'shell-environment.log'
@@ -197,7 +202,10 @@ async function bootstrap(): Promise<void> {
       agents,
       environment: () => shell.get(),
       openLink,
-      onChange: broadcastAccounts,
+      onChange: (list) => {
+        broadcastAccounts(list)
+        chrome.accountsChanged(list)
+      },
       onRemoving: (agent, accountId) => {
         conversations.detachAccount(accountId)
         planLimits.forget(limitsKey(agent, accountId))
@@ -210,16 +218,26 @@ async function bootstrap(): Promise<void> {
     join(userData, ACCOUNTS_FILE_NAME),
     join(userData, ACCOUNTS_DIRECTORY_NAME)
   )
+  const chrome = await ChromeService.load(
+    {
+      accounts,
+      probe: probeChrome,
+      chosenAccount: () => settings.get().claudeChromeAccount,
+      onChange: broadcastChrome,
+      onRouteChanged: () => conversations.chromeRouteChanged()
+    },
+    join(userData, CHROME_FILE_NAME)
+  )
   const conversations = new ConversationManager({
     isOnline: hasNetwork,
     store,
     agents,
     drivers,
     accounts,
+    chrome,
     transcripts,
     inFlight,
     drafts,
-    chromeAccount: () => settings.get().claudeChromeAccount,
     environment: agentEnvironment,
     onEvent: (event) => {
       broadcastConversationEvent(event)
@@ -341,7 +359,7 @@ async function bootstrap(): Promise<void> {
   settings.onChange(({ claudeChromeAccount }) => {
     if (claudeChromeAccount !== chromeAccount) {
       chromeAccount = claudeChromeAccount
-      conversations.chromeAccountChanged()
+      chrome.chosenChanged()
     }
   })
   const repository = new RepositoryReader(shell, githubAccounts)
@@ -379,6 +397,7 @@ async function bootstrap(): Promise<void> {
     menu,
     planLimits,
     accounts,
+    chrome,
     tokenSpend,
     canvas,
     drafts
@@ -395,11 +414,14 @@ async function bootstrap(): Promise<void> {
       .refresh()
       .then(() => planLimits.refreshStale())
       .catch((error) => console.error('Failed to read the agent accounts', error))
+      // Расширение Chrome ищется, когда известно, в какие аккаунты вошёл Claude.
+      .finally(() => void chrome.check())
   }, ACCOUNTS_STARTUP_DELAY_MS)
   // Лимиты тратятся и в других программах агентов: вернувшись в окно, пользователь видит свежие.
   planLimits.start()
   app.on('browser-window-focus', () => void planLimits.refreshStale())
   app.on('will-quit', () => planLimits.stop())
+  app.on('will-quit', () => chrome.dispose())
   menu.install()
 
   // Статистика не должна мешать запуску: без неё приложение работает как обычно.
@@ -434,9 +456,21 @@ async function bootstrap(): Promise<void> {
           tokenSpend,
           planLimits,
           accounts,
+          chrome,
           usageStats
         ]
-      : [store, settings, conversations, drafts, board, canvas, tokenSpend, planLimits, accounts]
+      : [
+          store,
+          settings,
+          conversations,
+          drafts,
+          board,
+          canvas,
+          tokenSpend,
+          planLimits,
+          accounts,
+          chrome
+        ]
   })
   if (updater) {
     quitHandling.onQuitCancelled(() => updater.cancelRelaunch())
