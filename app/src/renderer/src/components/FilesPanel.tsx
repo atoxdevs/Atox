@@ -19,6 +19,7 @@ import { useSettings } from '../hooks/SettingsContext'
 import { ipcErrorMessage } from '../lib/ipcError'
 import { CodeView } from './CodeView'
 import { PanelResizer } from './PanelResizer'
+import { SidePanelClose } from './SidePanelClose'
 import { QuickOpen } from './QuickOpen'
 
 const { atox } = window
@@ -60,13 +61,15 @@ interface FilesPanelProps {
   projectId: string
   /** Растёт с каждым ⌘P: открывает поиск файла. */
   quickOpenRequest: number
+  /** Есть, когда панель выехала поверх чата: у неё свой крестик. */
+  onClose?: () => void
 }
 
 /**
  * Панель справа от чатов: файлы проекта деревом и просмотр файла с подсветкой — только
  * чтение. Файлы, которые поменяли агенты, помечены буквой, папки с ними — точкой.
  */
-export function FilesPanel({ projectId, quickOpenRequest }: FilesPanelProps) {
+export function FilesPanel({ projectId, quickOpenRequest, onClose }: FilesPanelProps) {
   const { terminalWidth, shortcuts } = useSettings()
   const { projects } = useProjectsContext()
   const projectPath = projects.find(({ id }) => id === projectId)?.path
@@ -213,6 +216,7 @@ export function FilesPanel({ projectId, quickOpenRequest }: FilesPanelProps) {
             <RefreshCw className="icon" />
           </button>
         </span>
+        <SidePanelClose onClose={onClose} />
       </header>
 
       <div className="changes-panel__body files-panel__body">

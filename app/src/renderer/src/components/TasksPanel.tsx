@@ -6,19 +6,22 @@ import { useSettings } from '../hooks/SettingsContext'
 import { useStopTask } from '../hooks/useStopTask'
 import { BACKGROUND_TASK_ICONS, BACKGROUND_TASK_LABELS } from './BackgroundTasks'
 import { PanelResizer } from './PanelResizer'
+import { SidePanelClose } from './SidePanelClose'
 
 const { atox } = window
 
 interface TasksPanelProps {
   chatId: string | null
   tasks: readonly BackgroundTask[]
+  /** Есть, когда панель выехала поверх чата: у неё свой крестик. */
+  onClose?: () => void
 }
 
 /**
  * Панель справа от чатов: что агент текущего чата оставил работать в фоне — команды,
  * помощников, слежение за CI. Его ответ может уже закончиться, а работа идёт.
  */
-export function TasksPanel({ chatId, tasks }: TasksPanelProps) {
+export function TasksPanel({ chatId, tasks, onClose }: TasksPanelProps) {
   const { terminalWidth } = useSettings()
   const { stopping, errors, notice, stop } = useStopTask(chatId, tasks)
   const [draftWidth, setDraftWidth] = useState<number | null>(null)
@@ -29,6 +32,7 @@ export function TasksPanel({ chatId, tasks }: TasksPanelProps) {
       <header className="changes-panel__header">
         <h2 className="changes-panel__title">Background tasks</h2>
         {tasks.length > 0 && <span className="changes-panel__count">{tasks.length}</span>}
+        <SidePanelClose onClose={onClose} />
       </header>
       <div className="changes-panel__body">
         {notice && (
@@ -49,7 +53,9 @@ export function TasksPanel({ chatId, tasks }: TasksPanelProps) {
                 <li key={id} className="task-list__item">
                   <Icon className="task-list__icon" aria-hidden />
                   <span className="task-list__text">
-                    <span className="task-list__description">{description}</span>
+                    <span className="task-list__description" title={description}>
+                      {description}
+                    </span>
                     <span className="task-list__kind">{BACKGROUND_TASK_LABELS[kind]}</span>
                     {error && (
                       <span className="task-list__error" role="alert">

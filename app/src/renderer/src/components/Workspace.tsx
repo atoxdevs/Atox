@@ -1,8 +1,10 @@
-import { useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { X } from 'lucide-react'
 import { DEFAULT_SPLIT_POSITION } from '../../../shared/split'
 import { useProjectsContext } from '../hooks/ProjectsContext'
 import { useGitBranches } from '../hooks/useGitBranches'
+import { useSidePanelLayout } from '../hooks/useSidePanelLayout'
+import { getOpenMenu } from '../lib/menu'
 import type { TerminalPanelState } from '../hooks/useTerminalPanel'
 import { AgentsView } from './AgentsView'
 import { BoardView } from './BoardView'
@@ -76,7 +78,10 @@ export function Workspace({
     setSplitPosition
   } = useProjectsContext()
   const branches = useGitBranches()
+  const workspaceRef = useRef<HTMLElement>(null)
   const chatsRef = useRef<HTMLDivElement>(null)
+  // В узком окне панель справа не ужимается рядом с чатом, а выезжает поверх него.
+  const panelLayout = useSidePanelLayout(workspaceRef)
   // Пока тянут разделитель, положение живёт здесь; у проекта сохраняется только итоговое.
   const [draftPosition, setDraftPosition] = useState<number | null>(null)
   const currentProject = projects.find(({ id }) => id === currentProjectId)
@@ -111,12 +116,55 @@ export function Workspace({
     (chatId) => openedChatIds.includes(chatId) || visibleChatIds.includes(chatId)
   )
   const activeTasks = useBackgroundTasks(activeChatId)
+  const overlayOpen =
+    panelLayout === 'overlay' && !pageOpen && (Boolean(shownPanel) || terminalOpen)
+  // Закрывает ту панель, что открыта: так же, как повторное нажатие её кнопки в шапке.
+  const closePanel =
+    shownPanel === 'changes'
+      ? onToggleChanges
+      : shownPanel === 'files'
+        ? onToggleFiles
+        : shownPanel === 'tasks'
+          ? onToggleTasks
+          : onToggleTerminal
+  const closePanelRef = useRef(closePanel)
+  closePanelRef.current = closePanel
+  const overlayClose = panelLayout === 'overlay' ? closePanel : undefined
+
+  // Escape закрывает выехавшую панель раньше, чем остановит агента. Открытым меню и окнам,
+  // а также оболочке в терминале он нужен самим.
+  useEffect(() => {
+    if (!overlayOpen) {
+      return
+    }
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey ||
+        getOpenMenu() ||
+        document.querySelector('[role="dialog"]') ||
+        (event.target instanceof Element && event.target.closest('.terminal-panel'))
+      ) {
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      closePanelRef.current()
+    }
+    window.addEventListener('keydown', closeOnEscape, true)
+    return () => window.removeEventListener('keydown', closeOnEscape, true)
+  }, [overlayOpen])
   const activeChatProject = activeChatId
     ? projects.find((project) => project.chats.some((chat) => chat.id === activeChatId))
     : undefined
 
   return (
-    <main className="workspace">
+    <main ref={workspaceRef} className="workspace" data-panel-layout={panelLayout}>
       <div className="workspace__main">
         <header className="workspace__header">
           {/* У страниц поверх чатов свои заголовки. */}
@@ -201,11 +249,15 @@ export function Workspace({
           )}
         </div>
       </div>
+      {overlayOpen && (
+        // Клик мимо выехавшей панели закрывает её; шапка с кнопками панелей остаётся над фоном.
+        <div className="workspace__backdrop" aria-hidden onClick={closePanel} />
+      )}
       {!pageOpen && shownPanel === 'changes' && currentProjectId && (
-        <ChangesPanel projectId={currentProjectId} />
+        <ChangesPanel projectId={currentProjectId} onClose={overlayClose} />
       )}
       {!pageOpen && shownPanel === 'tasks' && currentProjectId && (
-        <TasksPanel chatId={activeChatId} tasks={activeTasks} />
+        <TasksPanel chatId={activeChatId} tasks={activeTasks} onClose={overlayClose} />
       )}
       {!pageOpen && shownPanel === 'files' && currentProjectId && (
         <FilesPanel
@@ -213,6 +265,7 @@ export function Workspace({
           key={currentProjectId}
           projectId={currentProjectId}
           quickOpenRequest={quickOpenRequest}
+          onClose={overlayClose}
         />
       )}
       <TerminalPanel
