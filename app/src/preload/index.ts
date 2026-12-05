@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { AgentAccount } from '../shared/accounts'
+import type { ChromeStatus } from '../shared/chrome'
 import type { AgentCliStatus } from '../shared/agentCli'
 import type { AgentId } from '../shared/agents'
 import type { AppCommand } from '../shared/commands'
@@ -289,6 +290,15 @@ const api: AtoxApi = {
         listener(accounts)
       ipcRenderer.on(IpcChannel.AccountsChanged, handler)
       return () => ipcRenderer.removeListener(IpcChannel.AccountsChanged, handler)
+    }
+  },
+  chrome: {
+    status: () => ipcRenderer.invoke(IpcChannel.ChromeStatus),
+    reconnect: () => ipcRenderer.invoke(IpcChannel.ChromeReconnect),
+    onChanged: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, status: ChromeStatus) => listener(status)
+      ipcRenderer.on(IpcChannel.ChromeChanged, handler)
+      return () => ipcRenderer.removeListener(IpcChannel.ChromeChanged, handler)
     }
   },
   tokenSpend: {

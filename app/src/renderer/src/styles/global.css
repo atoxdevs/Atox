@@ -6164,6 +6164,31 @@ button.usage-indicator[data-warning='true']:hover {
   gap: 8px;
 }
 
+/* Claude in Chrome в настройках аккаунтов */
+
+.chrome-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chrome-status__dot {
+  flex-shrink: 0;
+  width: var(--integration-dot-size);
+  height: var(--integration-dot-size);
+  border-radius: 50%;
+  background: var(--color-status-idle);
+}
+
+.chrome-status__dot[data-state='connected'] {
+  background: var(--color-success);
+}
+
+.chrome-status__dot[data-state='disconnected'],
+.chrome-status__dot[data-state='unavailable'] {
+  background: var(--color-danger);
+}
+
 /* Учётные записи GitHub в настройках */
 
 .github-account {

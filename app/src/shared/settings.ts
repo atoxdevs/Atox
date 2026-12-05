@@ -120,7 +120,7 @@ export interface Settings {
   promptTemplates: PromptTemplate[]
   /**
    * Аккаунт Claude, под которым Claude in Chrome работает во всех чатах: браузер виден, только
-   * если расширение Claude в нём вошло в этот аккаунт. `null` — у каждого чата свой аккаунт.
+   * если расширение Claude в нём вошло в этот аккаунт. `null` — Atox находит такой аккаунт сам.
    */
   claudeChromeAccount: string | null
 }

@@ -40,7 +40,7 @@ import type { AccountService } from '../accounts/service'
 import type { AgentDetector } from '../agents'
 import type { ChatLocation, ProjectStore } from '../store'
 import type { TokenCounts } from '../../shared/tokenSpend'
-import { limitsKey, mainAccountId } from '../../shared/accounts'
+import { limitsKey } from '../../shared/accounts'
 import { errorMessage } from './display'
 import { forkNote, handoffMessage, withForkNote, type ForkOrigin } from './handoff'
 import { PromiseCache } from './promiseCache'
@@ -60,7 +60,7 @@ import {
   withBackgroundRestart
 } from './recovery'
 import { settleItem, type QueuedMessage, type TranscriptStore } from './transcripts'
-import type { AgentDriver, AgentLaunch, AgentSession } from './types'
+import type { AgentDriver, AgentLaunch, AgentSession, ChromeRoute } from './types'
 
 /**
  * Как часто сохранять ленту, пока агент пишет ответ: если Atox закроют посреди долгого хода,
@@ -143,6 +143,8 @@ interface Conversation {
   session: AgentSession | null
   /** Дополнительный аккаунт, под которым запущена сессия; `undefined` — основной. */
   sessionAccount: string | undefined
+  /** Путь сессии Claude к расширению Chrome (`ChromeRoute.key`); `undefined` — без браузера. */
+  sessionChrome?: string
   /**
    * Разговор на стороне агента (сессия Claude, тред Codex): по нему сессия, перезапущенная
    * ради новой модели или после перезапуска Atox, продолжает тот же разговор.
@@ -235,16 +237,17 @@ export interface ConversationServices {
   drivers: Record<AgentId, AgentDriver>
   /** Дополнительные аккаунты агентов: чат может работать под одним из них. */
   accounts: Pick<AccountService, 'has' | 'environmentFor'>
+  /** Claude in Chrome: как сессии аккаунта получить браузер. */
+  chrome?: {
+    route(account: string | undefined): ChromeRoute
+    routeKey(account: string | undefined): string
+    noteDisconnected(): void
+  }
   transcripts: TranscriptStore
   /** Какие чаты посреди работы: после перезапуска Atox они продолжат её сами. */
   inFlight: InFlightStore
   /** Неотправленные сообщения чатов: удаляются вместе с чатом. */
   drafts?: Pick<DraftStore, 'delete'>
-  /**
-   * Аккаунт Claude, под которым работает Claude in Chrome во всех чатах (`mainAccountId` —
-   * основной); `null` — у каждого чата под его собственным аккаунтом.
-   */
-  chromeAccount?(): string | null
   /** Окружение процесса агента; с `chatId` — с переменными для команды `atox` этого чата. */
   environment(chatId?: string): Promise<Record<string, string>>
   onEvent(event: ConversationEvent): void
@@ -1424,6 +1427,28 @@ export class ConversationManager {
   }
 
   /**
+   * Расширение Chrome нашлось под другим аккаунтом Claude: сессии, которые получали браузер
+   * по-старому, перезапускаются — свободные сразу, занятые после ответа.
+   */
+  chromeRouteChanged(): void {
+    const chrome = this.services.chrome
+    if (!chrome) {
+      return
+    }
+    for (const conversation of this.loaded.values()) {
+      if (
+        conversation.session &&
+        conversation.sessionAgent === 'claude' &&
+        conversation.sessionChrome !== undefined &&
+        conversation.sessionChrome !== chrome.routeKey(conversation.sessionAccount)
+      ) {
+        conversation.stale = true
+        this.restartIfIdle(conversation)
+      }
+    }
+  }
+
+  /**
    * Закрывает сессию со старыми настройками, если агент сейчас ничего не делает. Фоновые
    * задачи живут в процессе агента и закончились бы вместе с ним: пока они идут, сессия
    * остаётся прежней, а перезапустится, когда они кончатся или придёт следующее сообщение.
@@ -1582,6 +1607,8 @@ export class ConversationManager {
     const account = this.accountOf(this.findChat(chatId).chat, agent)
     conversation.sessionAccount = account
     const launch = await this.launch(agent, directory, chatId, account)
+    const chrome = agent === 'claude' ? this.services.chrome?.route(account) : undefined
+    conversation.sessionChrome = chrome?.key
     // Чат удалили или приложение закрывается, пока агент запускался: запускать его уже незачем.
     if (conversation.disposed || this.closing) {
       throw new Error('The chat was closed.')
@@ -1625,6 +1652,10 @@ export class ConversationManager {
         ...launch,
         openLink: (url) => this.services.openLink(url),
         onAccountChanged: () => this.accountSignedIn(agent, { account }),
+        ...(chrome && {
+          chrome,
+          onChromeDisconnected: () => this.services.chrome?.noteDisconnected()
+        }),
         ...(resumedId && { sessionId: resumedId }),
         selection: {
           ...(sameAgent && chat.model && { model: chat.model }),
@@ -2253,42 +2284,11 @@ export class ConversationManager {
       )
     }
     const env = await this.services.environment(chatId)
-    const chromeEnv = chatId ? await this.chromeEnvironment(agent, account, env) : undefined
     return {
       executable,
       cwd,
-      env: { ...env, ...(await this.services.accounts.environmentFor(agent, account, env)) },
-      ...(chromeEnv && { chromeEnv })
+      env: { ...env, ...(await this.services.accounts.environmentFor(agent, account, env)) }
     }
-  }
-
-  /**
-   * Окружение Claude in Chrome, если для Chrome выбран аккаунт, отличный от аккаунта чата
-   * (`account`, без него — основной). Выбранного аккаунта больше нет — Chrome работает под
-   * аккаунтом чата, как без выбора.
-   */
-  private async chromeEnvironment(
-    agent: AgentId,
-    account: string | undefined,
-    env: Record<string, string>
-  ): Promise<Record<string, string> | undefined> {
-    const chosen = agent === 'claude' ? (this.services.chromeAccount?.() ?? null) : null
-    if (chosen === null) {
-      return undefined
-    }
-    if (chosen === mainAccountId(agent)) {
-      // Основной аккаунт — окружение без папки дополнительного, как в терминале.
-      return account ? env : undefined
-    }
-    if (chosen === account || !this.services.accounts.has(agent, chosen)) {
-      return undefined
-    }
-    return { ...env, ...(await this.services.accounts.environmentFor(agent, chosen, env)) }
-  }
-
-  /** Для Claude in Chrome выбрали другой аккаунт: сессии Claude перезапускаются с ним. */
-  chromeAccountChanged(): void {
-    this.restartSessions('claude')
   }
 
   /** Лимиты подписки аккаунта агента без сессии чата — отдельным процессом агента. */

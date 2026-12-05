@@ -1,5 +1,6 @@
 import type { ProjectFileContent, ProjectFileList } from './projectFiles'
 import type { AgentAccount } from './accounts'
+import type { ChromeStatus } from './chrome'
 import type { AgentCliStatus } from './agentCli'
 import type { AgentId } from './agents'
 import type { MessageAttachments, PickedFile } from './attachments'
@@ -341,6 +342,13 @@ export interface AtoxApi {
     cancelSignIn(accountId: string): Promise<void>
     onChanged(listener: (accounts: AgentAccount[]) => void): () => void
   }
+  chrome: {
+    /** Claude in Chrome: через какой аккаунт Claude работает расширение и отвечает ли оно. */
+    status(): Promise<ChromeStatus>
+    /** Ищет расширение заново; сессии, которым нужен другой путь к браузеру, перезапускаются. */
+    reconnect(): Promise<ChromeStatus>
+    onChanged(listener: (status: ChromeStatus) => void): () => void
+  }
   tokenSpend: {
     /** Сколько токенов потратили агенты: сегодня и за всё время. */
     get(): Promise<TokenSpendSummary>
@@ -578,6 +586,9 @@ export const IpcChannel = {
   AccountsSignIn: 'accounts:sign-in',
   AccountsCancelSignIn: 'accounts:cancel-sign-in',
   AccountsChanged: 'accounts:changed',
+  ChromeStatus: 'chrome:status',
+  ChromeReconnect: 'chrome:reconnect',
+  ChromeChanged: 'chrome:changed',
   AgentsListsStale: 'agents:lists-stale',
   TokenSpendGet: 'token-spend:get',
   TokenSpendChanged: 'token-spend:changed',
