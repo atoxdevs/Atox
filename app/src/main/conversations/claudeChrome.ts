@@ -27,7 +27,10 @@ const CHROME_HINT =
   'result that says what is wrong and what to tell the user: follow it. Without such a note, ' +
   'if the tool says the extension is not connected, call it once more (the extension ' +
   'reconnects within seconds); if it still fails, tell the user in one line to open Chrome ' +
-  'with the Claude extension signed in and press Reconnect in Atox Settings → Chrome.'
+  'with the Claude extension signed in and press Reconnect in Atox Settings → Chrome. ' +
+  'When closing tabs, close the ones you opened with tabs_create_mcp before the first tab of ' +
+  'the group (the one tabs_context_mcp opened): the extension drops the group when its first ' +
+  'tab closes while others remain, and those tabs can then no longer be closed.'
 
 /** Подсказка сессии, браузер которой работает через Atox. */
 const RELAY_HINT =
