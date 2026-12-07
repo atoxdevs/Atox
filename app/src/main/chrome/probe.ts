@@ -3,6 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { AgentLaunch } from '../conversations/types'
+import { isChromeDisconnected, unansweredTool } from './outcome'
 
 /** Аргумент, с которым программа Claude Code работает как сервер Claude in Chrome. */
 const SERVER_ARGUMENT = '--claude-in-chrome-mcp'
@@ -18,8 +19,17 @@ export interface ChromeCatalog {
   tools: Tool[]
 }
 
+/**
+ * Сколько ждать, пока само расширение ответит на вопрос о вкладках. Список браузеров даёт мост
+ * claude.ai, а этот вопрос доходит до расширения в Chrome: обычно ответ приходит за секунду.
+ */
+const ANSWER_TIMEOUT_MS = 20_000
+
 export interface ChromeProbe {
+  /** Мост claude.ai видит расширение этого аккаунта. */
   connected: boolean
+  /** Само расширение ответило на вопрос о вкладках; нет — оно на связи, но не отвечает. */
+  responding?: boolean
   /** Инструменты сервера; нет — сервер не ответил на их список. */
   catalog?: ChromeCatalog
 }
@@ -65,7 +75,20 @@ export async function probeChrome(launch: AgentLaunch): Promise<ChromeProbe> {
         timeout: PROBE_TIMEOUT_MS
       })
       .catch(() => null)
-    return { connected: hasBrowsers(result), ...(catalog && { catalog }) }
+    const connected = hasBrowsers(result)
+    // Вопрос о вкладках без createIfEmpty ничего в Chrome не открывает.
+    const responding =
+      connected &&
+      (await client
+        .callTool({ name: 'tabs_context_mcp', arguments: { createIfEmpty: false } }, undefined, {
+          timeout: ANSWER_TIMEOUT_MS
+        })
+        .then((answer) => {
+          const text = resultText(answer)
+          return text !== undefined && !isChromeDisconnected(text) && !unansweredTool(text)
+        })
+        .catch(() => false))
+    return { connected, responding, ...(catalog && { catalog }) }
   } finally {
     await client.close().catch(() => undefined)
   }

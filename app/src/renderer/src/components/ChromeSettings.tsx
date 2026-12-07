@@ -80,7 +80,7 @@ export function ChromeSettings() {
         <div className="settings__card chrome-accounts" role="radiogroup">
           <ChromeAccountOption
             label="Automatic"
-            description="The account the Chrome extension is signed in to"
+            description={automaticDescription(status, accounts)}
             checked={chosen === null}
             onSelect={() => choose(null)}
           />
@@ -90,10 +90,15 @@ export function ChromeSettings() {
               account={account}
               accounts={accounts}
               label={accountLabel(account)}
-              description={
+              description={[
                 account.email ??
-                (account.signedIn === false ? "Not signed in" : "")
-              }
+                  (account.signedIn === false ? "Not signed in" : ""),
+                status?.connectedAccounts.includes(account.id)
+                  ? "Chrome extension signed in"
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
               checked={chosen?.id === account.id}
               onSelect={() => choose(account.id)}
             />
@@ -123,25 +128,57 @@ function useChromeStatus(): ChromeStatus | null {
   return status;
 }
 
+/** Аккаунт для текста: «почта (название)» или только название. */
+function describeAccount(account: AgentAccount): string {
+  const label = accountLabel(account);
+  return account.email ? `${account.email} (${label})` : label;
+}
+
 /** Что сказать о расширении: через какой аккаунт оно работает и что сделать, если не отвечает. */
 function describeChrome(
   status: ChromeStatus,
   accounts: readonly AgentAccount[],
 ): string {
   const account = accounts.find(({ id }) => id === status.accountId);
-  const name = account ? accountLabel(account) : null;
+  const who = account ? describeAccount(account) : null;
+  const checked =
+    status.checkedAt === null
+      ? ""
+      : ` Checked at ${new Date(status.checkedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`;
   switch (status.state) {
     case "checking":
       return "Looking for the Claude extension in Chrome…";
     case "connected":
-      return `Connected through ${name ?? "your Claude account"}. Chats on every Claude account use the browser through it.`;
+      return accounts.length > 1
+        ? `Signed in to ${who ?? "your Claude account"}. Chats on this account use Chrome directly; chats on your other accounts go through it.`
+        : `Signed in to ${who ?? "your Claude account"}.`;
+    case "stuck":
+      return `Connected through ${who ?? "your Claude account"}, but the extension isn’t carrying out actions: opening a tab timed out. Reload the Claude extension at chrome://extensions or restart Chrome, then press Reconnect.`;
     case "unavailable":
       return "Install Claude Code to use the browser in chats.";
-    case "disconnected":
-      return name
-        ? `Not responding. Open Chrome and check that the Claude extension is signed in (Chrome works through ${name}).`
-        : "Not found. Install the Claude extension in Chrome and sign in to claude.ai with one of your Claude accounts.";
+    case "disconnected": {
+      if (who) {
+        return `Not reachable. Open Chrome and check that the Claude extension is signed in to ${who}, then press Reconnect.${checked}`;
+      }
+      const emails = accounts
+        .map(({ email }) => email)
+        .filter((email): email is string => Boolean(email));
+      return `Not found. Open Chrome and sign in to the Claude extension with ${emails.length > 0 ? `one of your Claude accounts (${emails.join(", ")})` : "your Claude account"}, then press Reconnect.${checked}`;
+    }
   }
+}
+
+/** Подпись варианта «Automatic»: какой аккаунт Atox нашёл сам. */
+function automaticDescription(
+  status: ChromeStatus | null,
+  accounts: readonly AgentAccount[],
+): string {
+  const found = accounts.find(
+    ({ id }) => status?.connectedAccounts.includes(id) && id === status.accountId,
+  );
+  return found
+    ? `The account the Chrome extension is signed in to: now ${accountLabel(found)}`
+    : "The account the Chrome extension is signed in to";
 }
 
 interface ChromeAccountOptionProps {

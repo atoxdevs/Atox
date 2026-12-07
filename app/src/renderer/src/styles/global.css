@@ -6184,6 +6184,10 @@ button.usage-indicator[data-warning='true']:hover {
   background: var(--color-success);
 }
 
+.chrome-status__dot[data-state='stuck'] {
+  background: var(--color-attention);
+}
+
 .chrome-status__dot[data-state='disconnected'],
 .chrome-status__dot[data-state='unavailable'] {
   background: var(--color-danger);

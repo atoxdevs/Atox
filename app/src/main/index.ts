@@ -422,6 +422,8 @@ async function bootstrap(): Promise<void> {
   app.on('browser-window-focus', () => void planLimits.refreshStale())
   app.on('will-quit', () => planLimits.stop())
   app.on('will-quit', () => chrome.dispose())
+  // Расширение могло подключиться, пока окно было не в фокусе: Chrome открыли или вошли в него.
+  app.on('browser-window-focus', () => chrome.refreshStale())
   menu.install()
 
   // Статистика не должна мешать запуску: без неё приложение работает как обычно.

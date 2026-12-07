@@ -1,14 +1,15 @@
-import { mainAccountId, type AgentAccount } from '../../shared/accounts'
+import { accountLabel, mainAccountId, type AgentAccount } from '../../shared/accounts'
 import type { ChromeStatus } from '../../shared/chrome'
 import type { AccountService } from '../accounts/service'
-import type { AgentLaunch, ChromeRoute } from '../conversations/types'
+import type { AgentLaunch, ChromeOutcome, ChromeRoute } from '../conversations/types'
 import { JsonFileWriter, readVersionedJson } from '../jsonFile'
 import type { ChromeCatalog, ChromeProbe } from './probe'
 import { ChromeRelayHub } from './relay'
 
 const STATE_VERSION = 1
 
-type ProbeResult = 'connected' | 'disconnected' | 'unavailable'
+/** `unresponsive` — мост видит расширение этого аккаунта, но само расширение не ответило. */
+type ProbeResult = 'connected' | 'unresponsive' | 'disconnected' | 'unavailable'
 
 /** Основной аккаунт Claude: сессии без выбранного аккаунта работают под ним. */
 const MAIN_ACCOUNT = mainAccountId('claude')
@@ -21,6 +22,13 @@ const PROBE_ATTEMPTS = 2
 
 /** Не чаще этого Atox ищет расширение заново, когда инструмент браузера его не нашёл. */
 const RECHECK_INTERVAL_MS = 60_000
+
+/**
+ * Расширение не нашлось: вернувшись в окно Atox не раньше чем через столько, пользователь
+ * застаёт свежую проверку. Расширение подключается к мосту claude.ai не сразу после запуска
+ * Chrome, и одной проверки при запуске Atox мало.
+ */
+const STALE_CHECK_MS = 2 * 60_000
 
 interface ChromeFile {
   version: typeof STATE_VERSION
@@ -57,6 +65,12 @@ export class ChromeService {
   private catalogLoading: Promise<ChromeCatalog> | null = null
   /** Общий сервер браузера для чатов остальных аккаунтов — под аккаунтом `accountId`. */
   private relay: { accountId: string; hub: ChromeRelayHub } | null = null
+  /**
+   * Расширение на связи, но не открыло вкладку за отведённое время: так бывает, когда оно
+   * зависло, и помогает только перезагрузить его или Chrome. Снимается, когда действие в
+   * браузере удалось, и по «Reconnect».
+   */
+  private stuck = false
 
   private constructor(
     /** Аккаунт, через который браузер получают остальные. */
@@ -131,6 +145,7 @@ export class ChromeService {
    * путь к браузеру, перезапускаются. Свой мост сессия переподключает сама при вызове браузера.
    */
   async reconnect(): Promise<ChromeStatus> {
+    this.stuck = false
     const status = await this.check()
     this.services.onRouteChanged()
     return status
@@ -146,6 +161,66 @@ export class ChromeService {
   noteDisconnected(): void {
     if (!this.checking && Date.now() - (this.checkedAt ?? 0) > RECHECK_INTERVAL_MS) {
       void this.check()
+    }
+  }
+
+  /**
+   * Пользователь вернулся в окно Atox или открыл настройки: если расширение не нашлось или
+   * проверка давняя, Atox ищет его снова — Chrome могли открыть, а расширение войти в аккаунт.
+   */
+  refreshStale(): void {
+    if (
+      this.checkedAt !== null &&
+      this.state !== 'connected' &&
+      !this.checking &&
+      Date.now() - this.checkedAt > STALE_CHECK_MS
+    ) {
+      void this.check()
+    }
+  }
+
+  /**
+   * Чем кончился вызов браузера в сессии аккаунта `account`, работающей по пути `routeKey`.
+   * Atox узнаёт из этого, отвечает ли расширение, и возвращает подсказку агенту, когда нет.
+   */
+  noteResult(
+    account: string | undefined,
+    routeKey: string,
+    outcome: ChromeOutcome
+  ): string | undefined {
+    const session = account ?? MAIN_ACCOUNT
+    switch (outcome.kind) {
+      case 'answered': {
+        // Ответ на вопрос о браузерах даёт мост claude.ai, а не само расширение.
+        const fromExtension = outcome.acting || outcome.tool === 'tabs_context_mcp'
+        if (!fromExtension) {
+          return undefined
+        }
+        if (outcome.acting && this.stuck) {
+          this.stuck = false
+          this.setState('connected')
+        }
+        // Чат со своим мостом работает с браузером: значит, расширение вошло в его аккаунт.
+        // Так Atox узнаёт аккаунт Chrome, даже если проверка его не застала.
+        if (routeKey === 'native' && !this.chromeAccount() && this.exists(session)) {
+          this.remember(session, [...new Set([...this.connected, session])])
+          this.setState(this.stuck ? 'stuck' : 'connected')
+        }
+        return undefined
+      }
+      case 'disconnected':
+        this.noteDisconnected()
+        return this.disconnectedHint(session, routeKey)
+      case 'unanswered':
+        if (!outcome.opensTab) {
+          // Страница может долго грузиться: это не значит, что расширение зависло.
+          return undefined
+        }
+        if (!this.stuck) {
+          this.stuck = true
+          this.setState('stuck')
+        }
+        return this.stuckHint()
     }
   }
 
@@ -204,7 +279,10 @@ export class ChromeService {
     for (const { id } of candidates) {
       results.push(await this.probe(id))
     }
-    const found = candidates.filter((_, index) => results[index] === 'connected')
+    const found = candidates.filter(
+      (_, index) => results[index] === 'connected' || results[index] === 'unresponsive'
+    )
+    const answering = results.includes('connected')
     const installed = results.some((result) => result !== 'unavailable')
     this.checkedAt = Date.now()
     if (found.length > 0) {
@@ -224,9 +302,14 @@ export class ChromeService {
       this.remember(primary, connected)
     }
     // Расширение не нашлось (Chrome закрыт): пути не меняются — откроют, и всё заработает.
+    if (found.length > 0 && !answering) {
+      this.stuck = true
+    }
     this.setState(
       found.length > 0
-        ? 'connected'
+        ? this.stuck
+          ? 'stuck'
+          : 'connected'
         : installed || candidates.length === 0
           ? 'disconnected'
           : 'unavailable'
@@ -242,14 +325,14 @@ export class ChromeService {
       return 'unavailable'
     }
     for (let attempt = 0; attempt < PROBE_ATTEMPTS; attempt++) {
-      const { connected, catalog } = await this.services
+      const { connected, responding, catalog } = await this.services
         .probe(launch)
         .catch((): ChromeProbe => ({ connected: false }))
       if (catalog) {
         this.catalogCache = catalog
       }
       if (connected) {
-        return 'connected'
+        return responding === false ? 'unresponsive' : 'connected'
       }
     }
     return 'disconnected'
@@ -319,6 +402,57 @@ export class ChromeService {
       accountId === MAIN_ACCOUNT ||
       this.services.accounts.list().some((account) => account.id === accountId)
     )
+  }
+
+  /** Подсказка агенту: расширение на связи, но не открыло вкладку. */
+  private stuckHint(): string {
+    const where = this.describeAccount(this.chromeAccount())
+    return (
+      `Atox: the Claude extension in Chrome${where ? ` (signed in to ${where})` : ''} is ` +
+      'connected but is not carrying out actions: it did not open a tab in time. Do not ' +
+      'call browser tools again in this reply. Tell the user in one line to reload the ' +
+      'Claude extension at chrome://extensions (or restart Chrome), then ask you to continue.'
+    )
+  }
+
+  /** Подсказка агенту: Claude Code не нашёл расширение. */
+  private disconnectedHint(session: string, routeKey: string): string {
+    const primary = this.chromeAccount()
+    if (!primary) {
+      const emails = claudeAccounts(this.services.accounts.list())
+        .map(({ email }) => email)
+        .filter((email): email is string => Boolean(email))
+      return (
+        'Atox: no Claude account in Atox sees the Claude extension in Chrome right now. Tell ' +
+        'the user in one line to open Chrome, sign in to the Claude extension with ' +
+        (emails.length > 0 ? `one of their Atox accounts (${emails.join(', ')})` : 'their Claude account') +
+        ', then press Reconnect in Atox Settings → Chrome.'
+      )
+    }
+    const where = this.describeAccount(primary)
+    if (routeKey !== this.routeKey(session)) {
+      return (
+        `Atox: the Claude extension in Chrome is signed in to ${where}, and Atox has just ` +
+        'routed this chat through that account. The browser works in this chat from the ' +
+        "user's next message: finish this reply without the browser and say so in one line."
+      )
+    }
+    return (
+      `Atox: the Claude extension in Chrome is signed in to ${where}, but it is not reachable ` +
+      'now. Call the tool once more; if it still fails, tell the user in one line to open ' +
+      `Chrome, check that the Claude extension is signed in to ${where}, and press Reconnect ` +
+      'in Atox Settings → Chrome.'
+    )
+  }
+
+  /** «почта (название в Atox)» аккаунта Claude для подсказок. */
+  private describeAccount(accountId: string | null): string {
+    const account = this.services.accounts.list().find(({ id }) => id === accountId)
+    if (!account) {
+      return ''
+    }
+    const label = accountLabel(account)
+    return account.email ? `${account.email} (${label} in Atox)` : label
   }
 
   /** Аккаунты Atox вошли в один и тот же аккаунт claude.ai. */

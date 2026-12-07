@@ -66,7 +66,13 @@ import {
   isStaleInFlight,
   isStuckWork
 } from './turnState'
-import type { AgentDriver, AgentLaunch, AgentSession, ChromeRoute } from './types'
+import type {
+  AgentDriver,
+  AgentLaunch,
+  AgentSession,
+  ChromeOutcome,
+  ChromeRoute
+} from './types'
 
 /**
  * Как часто сохранять ленту, пока агент пишет ответ: если Atox закроют посреди долгого хода,
@@ -249,7 +255,8 @@ export interface ConversationServices {
   chrome?: {
     route(account: string | undefined): ChromeRoute
     routeKey(account: string | undefined): string
-    noteDisconnected(): void
+    /** Чем кончился вызов браузера в сессии; возвращает подсказку агенту, если браузер не работает. */
+    noteResult(account: string | undefined, routeKey: string, outcome: ChromeOutcome): string | undefined
   }
   transcripts: TranscriptStore
   /** Какие чаты посреди работы: после перезапуска Atox они продолжат её сами. */
@@ -1715,7 +1722,8 @@ export class ConversationManager {
         onAccountChanged: () => this.accountSignedIn(agent, { account }),
         ...(chrome && {
           chrome,
-          onChromeDisconnected: () => this.services.chrome?.noteDisconnected()
+          onChromeResult: (outcome: ChromeOutcome) =>
+            this.services.chrome?.noteResult(account, chrome.key, outcome)
         }),
         ...(resumedId && { sessionId: resumedId }),
         selection: {

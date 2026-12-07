@@ -37,8 +37,24 @@ export interface SessionOptions extends AgentLaunch {
   onAccountChanged(): void
   /** Как сессия Claude получает Claude in Chrome; нет — как сам Claude Code с `--chrome`. */
   chrome?: ChromeRoute
-  /** Инструмент браузера ответил, что расширение не подключено: Atox поищет его снова. */
-  onChromeDisconnected?(): void
+  /**
+   * Инструмент Claude in Chrome закончил работу. Atox по ответу узнаёт, отвечает ли расширение,
+   * и возвращает подсказку агенту — что сказать пользователю, если браузер не работает.
+   */
+  onChromeResult?(outcome: ChromeOutcome): string | undefined
+}
+
+/**
+ * Чем кончился вызов инструмента Claude in Chrome. `answered` — расширение ответило (пусть и
+ * ошибкой о странице); `disconnected` — Claude Code его не нашёл; `unanswered` — вызов дошёл до
+ * расширения, а ответа за отведённое время нет. `acting` — вызов что-то делает в браузере, а не
+ * только спрашивает о вкладках; `opensTab` — открывает вкладку или группу вкладок.
+ */
+export type ChromeOutcome = {
+  kind: 'answered' | 'disconnected' | 'unanswered'
+  tool: string
+  acting: boolean
+  opensTab: boolean
 }
 
 /**

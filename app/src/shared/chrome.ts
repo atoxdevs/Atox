@@ -5,9 +5,11 @@
 export interface ChromeStatus {
   /**
    * `checking` — Atox сейчас ищет расширение; `connected` — расширение ответило;
+   * `stuck` — расширение на связи, но не выполняет действия: открыть вкладку не удалось за
+   * отведённое время (помогает перезагрузить расширение или Chrome);
    * `disconnected` — ни один аккаунт Claude его не видит; `unavailable` — Claude Code не установлен.
    */
-  state: 'checking' | 'connected' | 'disconnected' | 'unavailable'
+  state: 'checking' | 'connected' | 'stuck' | 'disconnected' | 'unavailable'
   /**
    * Аккаунт Claude в Atox, через который браузер получают чаты остальных аккаунтов (последний
    * известный). `null` — расширение ещё ни разу не находили.
