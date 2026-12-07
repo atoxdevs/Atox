@@ -6,6 +6,7 @@ import { useProjectChanges } from '../hooks/useProjectChanges'
 import { useSettings } from '../hooks/SettingsContext'
 import { ipcErrorMessage } from '../lib/ipcError'
 import { PanelResizer } from './PanelResizer'
+import { SidePanelClose } from './SidePanelClose'
 
 const { atox } = window
 
@@ -28,13 +29,15 @@ const KIND_LABELS: Record<FileChangeKind, string> = {
 
 interface ChangesPanelProps {
   projectId: string
+  /** Есть, когда панель выехала поверх чата: у неё свой крестик. */
+  onClose?: () => void
 }
 
 /**
  * Панель справа от чатов: файлы, которые изменены в проекте с последнего коммита, и сами
  * изменения построчно. Делит место и ширину с терминалом.
  */
-export function ChangesPanel({ projectId }: ChangesPanelProps) {
+export function ChangesPanel({ projectId, onClose }: ChangesPanelProps) {
   const { terminalWidth } = useSettings()
   // Пока тянут край, ширина живёт здесь; в настройки попадает только итоговая.
   const [draftWidth, setDraftWidth] = useState<number | null>(null)
@@ -94,6 +97,7 @@ export function ChangesPanel({ projectId }: ChangesPanelProps) {
         >
           <RefreshCw className="icon" />
         </button>
+        <SidePanelClose onClose={onClose} />
       </header>
 
       <div className="changes-panel__body">

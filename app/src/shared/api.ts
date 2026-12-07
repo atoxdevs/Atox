@@ -1,5 +1,7 @@
 import type { ProjectFileContent, ProjectFileList } from './projectFiles'
+import type { AttachmentInfo } from './attachmentFiles'
 import type { AgentAccount } from './accounts'
+import type { ChromeStatus } from './chrome'
 import type { AgentCliStatus } from './agentCli'
 import type { AgentId } from './agents'
 import type { MessageAttachments, PickedFile } from './attachments'
@@ -247,6 +249,15 @@ export interface AtoxApi {
      */
     preview(url: string, chatId?: string): Promise<LinkPreview | null>
   }
+  /** Файлы, приложенные к сообщениям: путь абсолютный. */
+  attachments: {
+    /** Есть ли файл, размер и чем его открыть; `null` — файла больше нет. */
+    info(path: string): Promise<AttachmentInfo>
+    /** Текст файла для встроенного просмотра. */
+    read(path: string): Promise<ProjectFileContent>
+    /** Показывает файл в Finder. */
+    reveal(path: string): Promise<void>
+  }
   images: {
     /** Картинка с диска как data URL; `null` — файла нет, он слишком большой или это не картинка. */
     read(path: string): Promise<string | null>
@@ -340,6 +351,13 @@ export interface AtoxApi {
     signIn(accountId: string): Promise<void>
     cancelSignIn(accountId: string): Promise<void>
     onChanged(listener: (accounts: AgentAccount[]) => void): () => void
+  }
+  chrome: {
+    /** Claude in Chrome: через какой аккаунт Claude работает расширение и отвечает ли оно. */
+    status(): Promise<ChromeStatus>
+    /** Ищет расширение заново; сессии, которым нужен другой путь к браузеру, перезапускаются. */
+    reconnect(): Promise<ChromeStatus>
+    onChanged(listener: (status: ChromeStatus) => void): () => void
   }
   tokenSpend: {
     /** Сколько токенов потратили агенты: сегодня и за всё время. */
@@ -546,6 +564,9 @@ export const IpcChannel = {
   DraftsList: 'drafts:list',
   DraftsSave: 'drafts:save',
   LinksPreview: 'links:preview',
+  AttachmentsInfo: 'attachments:info',
+  AttachmentsRead: 'attachments:read',
+  AttachmentsReveal: 'attachments:reveal',
   ImagesRead: 'images:read',
   ImagesSaveAs: 'images:save-as',
   GitBranches: 'git:branches',
@@ -578,6 +599,9 @@ export const IpcChannel = {
   AccountsSignIn: 'accounts:sign-in',
   AccountsCancelSignIn: 'accounts:cancel-sign-in',
   AccountsChanged: 'accounts:changed',
+  ChromeStatus: 'chrome:status',
+  ChromeReconnect: 'chrome:reconnect',
+  ChromeChanged: 'chrome:changed',
   AgentsListsStale: 'agents:lists-stale',
   TokenSpendGet: 'token-spend:get',
   TokenSpendChanged: 'token-spend:changed',

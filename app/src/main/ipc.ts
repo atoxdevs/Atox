@@ -13,6 +13,7 @@ import { isIntegrationKind } from '../shared/integrations'
 import type { Project } from '../shared/models'
 import type { DraftChanges } from '../shared/drafts'
 import type { AgentAccount } from '../shared/accounts'
+import type { ChromeStatus } from '../shared/chrome'
 import type { PlanLimitsState } from '../shared/planLimits'
 import type { TokenSpendSummary } from '../shared/tokenSpend'
 import { isProjectColor } from '../shared/projectColors'
@@ -35,10 +36,12 @@ import type { SettingsStore } from './settings'
 import type { ProjectStore } from './store'
 import type { AppMenu } from './menu'
 import type { AccountService } from './accounts/service'
+import type { ChromeService } from './chrome/service'
 import type { PlanLimitsMonitor } from './planLimits'
 import type { TokenSpendLedger } from './tokenSpend'
 import { openFileLink } from './fileLinks'
 import { readImage, saveImageAs } from './images'
+import { attachmentInfo, readAttachment, revealAttachment } from './attachmentFiles'
 import { savePastedImage } from './pastedImages'
 import type { DraftStore } from './drafts'
 import { pickFiles } from './pickedFiles'
@@ -70,6 +73,7 @@ interface AppServices {
   menu: AppMenu
   planLimits: PlanLimitsMonitor
   accounts: AccountService
+  chrome: ChromeService
   tokenSpend: TokenSpendLedger
   githubAccounts: GitHubAccounts
   board: BoardService
@@ -94,6 +98,7 @@ export function registerIpcHandlers({
   menu,
   planLimits,
   accounts,
+  chrome,
   tokenSpend,
   githubAccounts,
   board,
@@ -498,6 +503,15 @@ export function registerIpcHandlers({
     openFileLink(String(path), typeof baseDirectory === 'string' ? baseDirectory : undefined)
   )
 
+  ipcMain.handle(IpcChannel.AttachmentsInfo, (_event, path: unknown) =>
+    attachmentInfo(String(path))
+  )
+  ipcMain.handle(IpcChannel.AttachmentsRead, (_event, path: unknown) =>
+    readAttachment(String(path))
+  )
+  ipcMain.handle(IpcChannel.AttachmentsReveal, (_event, path: unknown) =>
+    revealAttachment(String(path))
+  )
   ipcMain.handle(IpcChannel.ImagesRead, (_event, path: string) => readImage(path))
   ipcMain.handle(IpcChannel.ImagesSaveAs, (event, path: string) =>
     saveImageAs(BrowserWindow.fromWebContents(event.sender), path)
@@ -630,6 +644,12 @@ export function registerIpcHandlers({
       accounts.cancelSignIn(accountId)
     }
   })
+  ipcMain.handle(IpcChannel.ChromeStatus, () => {
+    // Открыли настройки Chrome: давнюю неудачную проверку стоит повторить.
+    chrome.refreshStale()
+    return chrome.status()
+  })
+  ipcMain.handle(IpcChannel.ChromeReconnect, () => chrome.reconnect())
 
   ipcMain.on(IpcChannel.SettingsGet, (event) => {
     event.returnValue = settings.get()
@@ -1049,6 +1069,10 @@ export function broadcastPlanLimits(state: PlanLimitsState): void {
 
 export function broadcastAccounts(accounts: AgentAccount[]): void {
   broadcast(IpcChannel.AccountsChanged, accounts)
+}
+
+export function broadcastChrome(status: ChromeStatus): void {
+  broadcast(IpcChannel.ChromeChanged, status)
 }
 
 export function broadcastTokenSpend(summary: TokenSpendSummary): void {

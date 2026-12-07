@@ -35,8 +35,14 @@
   --toolbar-button-size: 32px;
   --toolbar-icon-size: 18px;
   --toolbar-gap: 4px;
-  /* Терминалу не отдаётся место, без которого чату было бы тесно. */
-  --terminal-chat-min-width: 360px;
+  /*
+   * Панели справа не отдаётся место, без которого чату было бы тесно. Уже чата и самой узкой
+   * панели вместе рабочая область не бывает: тогда панель выезжает поверх чата
+   * (SIDE_PANEL_DOCK_MIN_WIDTH в useSidePanelLayout).
+   */
+  --terminal-chat-min-width: 480px;
+  --side-panel-min-width: 320px;
+  --side-panel-overlay-max-width: 90%;
   --terminal-font-size: 12.5px;
   --terminal-padding: 14px;
   --row-height: 34px;
@@ -1697,12 +1703,17 @@ ul {
 }
 
 .changes-panel__title {
+  min-width: 0;
   margin: 0;
+  overflow: hidden;
   font-size: var(--font-size);
   font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .changes-panel__count {
+  flex-shrink: 0;
   font-size: var(--font-size-small);
   font-variant-numeric: tabular-nums;
   color: var(--color-text-muted);
@@ -1710,6 +1721,21 @@ ul {
 
 /* В шапке итог изменений стоит сразу за их числом, а не у правого края. */
 .changes-panel__header .diff-stat {
+  flex-shrink: 0;
+  margin-left: 0;
+}
+
+/* Крестик выехавшей поверх чата панели — у правого края шапки, за остальными кнопками. */
+.side-panel__close {
+  flex-shrink: 0;
+  width: var(--toolbar-button-size);
+  height: var(--toolbar-button-size);
+  margin-left: auto;
+  -webkit-app-region: no-drag;
+}
+
+.changes-panel__refresh + .side-panel__close,
+.files-panel__actions + .side-panel__close {
   margin-left: 0;
 }
 
@@ -3185,11 +3211,61 @@ ul {
   flex-direction: column;
   flex-shrink: 0;
   width: min(var(--terminal-width), calc(100% - var(--terminal-chat-min-width)));
+  min-width: var(--side-panel-min-width);
   border-left: 1px solid var(--color-border);
 }
 
 .terminal-panel[hidden] {
   display: none;
+}
+
+/*
+ * Узкое окно: панель не ужимается рядом с чатом, а выезжает поверх него справа своей обычной
+ * ширины. Шапка с кнопками панелей остаётся открытой: той же кнопкой панель и закрывают.
+ */
+.workspace[data-panel-layout='overlay'] > .terminal-panel,
+.workspace[data-panel-layout='overlay'] > .changes-panel {
+  position: absolute;
+  top: var(--workspace-header-height);
+  right: 0;
+  bottom: 0;
+  z-index: 6;
+  width: min(var(--terminal-width), var(--side-panel-overlay-max-width));
+  min-width: min(var(--side-panel-min-width), var(--side-panel-overlay-max-width));
+  border-top: 1px solid var(--color-border);
+  border-top-left-radius: var(--radius);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-menu);
+  animation: side-panel-in 180ms ease-out;
+}
+
+/* Под выехавшей панелью — фон: клик по нему закрывает панель. */
+.workspace__backdrop {
+  position: absolute;
+  inset: var(--workspace-header-height) 0 0;
+  z-index: 5;
+  background: rgba(0, 0, 0, 0.14);
+  animation: side-panel-backdrop-in 180ms ease-out;
+}
+
+@keyframes side-panel-in {
+  from {
+    translate: 100% 0;
+  }
+}
+
+@keyframes side-panel-backdrop-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace[data-panel-layout='overlay'] > .terminal-panel,
+  .workspace[data-panel-layout='overlay'] > .changes-panel,
+  .workspace__backdrop {
+    animation: none;
+  }
 }
 
 /*
@@ -3320,11 +3396,17 @@ ul {
 }
 
 .message__image-button {
-  display: block;
+  display: grid;
+  place-items: center;
   width: 100%;
   height: 100%;
   padding: 0;
+  border-radius: inherit;
   cursor: zoom-in;
+}
+
+.message__image[data-missing] .message__image-button {
+  cursor: pointer;
 }
 
 .message__file,
@@ -3345,6 +3427,62 @@ ul {
   height: var(--message-image-size);
   border-radius: var(--message-radius);
   font-size: var(--font-size-small);
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+/* Плитку файла можно открыть: при наведении она темнеет, курсор — рука. */
+.message__file:hover,
+.composer__attachment-file:hover {
+  background: var(--color-active);
+}
+
+.message__file:focus-visible,
+.composer__attachment-file:focus-visible,
+.message__image-button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+/* Файл удалили или переместили после отправки: плитка приглушена и говорит об этом. */
+.message__file[data-missing],
+.composer__attachment-file[data-missing],
+.message__image[data-missing] {
+  color: var(--color-text-muted);
+  border: 1px dashed var(--color-border);
+}
+
+.message__file[data-missing] .message__file-name {
+  text-decoration: line-through;
+}
+
+.message__file-missing {
+  color: var(--color-danger);
+  font-size: 10px;
+}
+
+.message__image:hover .message__image-button {
+  filter: brightness(0.92);
+}
+
+/* Вложение в поле ввода: вся плитка — кнопка, открывающая файл. */
+.composer__attachment[data-kind='file'] {
+  padding: 0;
+}
+
+.composer__attachment-file {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  padding: 6px;
+  border-radius: inherit;
+  text-align: center;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
 }
 
 .message__file .icon {
@@ -3443,6 +3581,131 @@ ul {
   background: rgba(255, 255, 255, 0.12);
 }
 
+/* Приложенный файл поверх окна: панель с заголовком и содержимым — текстом или PDF. */
+.attachment-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: var(--image-viewer-inset);
+  background: rgba(0, 0, 0, 0.6);
+  animation: image-viewer-in var(--image-viewer-duration) ease-out;
+  -webkit-app-region: no-drag;
+}
+
+.attachment-viewer__panel {
+  display: flex;
+  flex-direction: column;
+  width: min(960px, 100%);
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: calc(var(--radius) + 4px);
+  background: var(--color-surface);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+}
+
+.attachment-viewer__header {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 8px 8px 14px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.attachment-viewer__title {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.attachment-viewer__name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-viewer__meta {
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-viewer__action {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: var(--row-height);
+  height: var(--row-height);
+  border-radius: var(--radius);
+  color: var(--color-text-muted);
+}
+
+.attachment-viewer__action:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.attachment-viewer__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.attachment-viewer__pdf {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: none;
+}
+
+.attachment-viewer__missing {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 100%;
+  padding: 24px;
+  text-align: center;
+}
+
+.attachment-viewer__missing-icon {
+  width: 40px;
+  height: 40px;
+  color: var(--color-text-muted);
+}
+
+.attachment-viewer__missing-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.attachment-viewer__message {
+  margin: 0;
+  padding: 16px;
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.attachment-viewer__missing .attachment-viewer__message {
+  padding: 0;
+}
+
+.attachment-viewer__button {
+  padding: 6px 12px;
+  border-radius: var(--radius);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  cursor: pointer;
+}
+
 @keyframes image-viewer-in {
   from {
     opacity: 0;
@@ -3450,7 +3713,8 @@ ul {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .image-viewer {
+  .image-viewer,
+  .attachment-viewer {
     animation: none;
   }
 }
@@ -6088,6 +6352,35 @@ button.usage-indicator[data-warning='true']:hover {
   gap: 8px;
 }
 
+/* Claude in Chrome в настройках аккаунтов */
+
+.chrome-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chrome-status__dot {
+  flex-shrink: 0;
+  width: var(--integration-dot-size);
+  height: var(--integration-dot-size);
+  border-radius: 50%;
+  background: var(--color-status-idle);
+}
+
+.chrome-status__dot[data-state='connected'] {
+  background: var(--color-success);
+}
+
+.chrome-status__dot[data-state='stuck'] {
+  background: var(--color-attention);
+}
+
+.chrome-status__dot[data-state='disconnected'],
+.chrome-status__dot[data-state='unavailable'] {
+  background: var(--color-danger);
+}
+
 /* Учётные записи GitHub в настройках */
 
 .github-account {
@@ -8381,9 +8674,15 @@ a.settings__button {
   min-width: 0;
 }
 
+/* Длинное описание переносится по словам и обрезается многоточием; целиком — в подсказке. */
 .task-list__description {
+  display: -webkit-box;
+  overflow: hidden;
   font-size: 13px;
-  overflow-wrap: anywhere;
+  word-break: normal;
+  overflow-wrap: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
   user-select: text;
 }
 

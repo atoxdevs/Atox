@@ -14,6 +14,7 @@ import type {
   TimelineItem
 } from '../../shared/conversation'
 import type { McpServerInfo, PluginInfo, SkillInfo } from '../../shared/integrations'
+import type { ChromeCatalog } from '../chrome/probe'
 
 /** Как запустить программу агента. */
 export interface AgentLaunch {
@@ -23,11 +24,6 @@ export interface AgentLaunch {
   env: Record<string, string>
   /** Папка, в которой работает агент. */
   cwd: string
-  /**
-   * Окружение, с которым запускается Claude in Chrome, когда для Chrome выбран другой
-   * аккаунт, чем у чата; нет — Chrome работает под аккаунтом чата.
-   */
-  chromeEnv?: Record<string, string>
 }
 
 export interface SessionOptions extends AgentLaunch {
@@ -39,7 +35,44 @@ export interface SessionOptions extends AgentLaunch {
   openLink(url: string): void
   /** Агент только что вошёл в аккаунт: лимиты подписки нужно перечитать. */
   onAccountChanged(): void
+  /** Как сессия Claude получает Claude in Chrome; нет — как сам Claude Code с `--chrome`. */
+  chrome?: ChromeRoute
+  /**
+   * Инструмент Claude in Chrome закончил работу. Atox по ответу узнаёт, отвечает ли расширение,
+   * и возвращает подсказку агенту — что сказать пользователю, если браузер не работает.
+   */
+  onChromeResult?(outcome: ChromeOutcome): string | undefined
 }
+
+/**
+ * Чем кончился вызов инструмента Claude in Chrome. `answered` — расширение ответило (пусть и
+ * ошибкой о странице); `disconnected` — Claude Code его не нашёл; `unanswered` — вызов дошёл до
+ * расширения, а ответа за отведённое время нет. `acting` — вызов что-то делает в браузере, а не
+ * только спрашивает о вкладках; `opensTab` — открывает вкладку или группу вкладок.
+ */
+export type ChromeOutcome = {
+  kind: 'answered' | 'disconnected' | 'unanswered'
+  tool: string
+  acting: boolean
+  opensTab: boolean
+}
+
+/**
+ * Путь сессии Claude к расширению Chrome. Claude Code находит расширение через мост claude.ai,
+ * и видно оно только аккаунту, в который вошло. `native` — сессия работает под этим аккаунтом
+ * и включает браузер сама (`--chrome`). `relay` — аккаунт сессии другой: инструменты браузера
+ * даёт Atox, передавая вызовы процессу Claude Code под аккаунтом расширения.
+ */
+export type ChromeRoute =
+  | { kind: 'native'; key: string }
+  | {
+      kind: 'relay'
+      key: string
+      /** Передаёт вызов инструмента (`tools/call`) серверу браузера под аккаунтом расширения. */
+      call(params: { name: string; arguments?: Record<string, unknown> }): Promise<unknown>
+      /** Инструменты сервера браузера. */
+      catalog(): Promise<ChromeCatalog>
+    }
 
 /** Что сессия сообщает о работе агента. */
 export interface SessionEvents {
@@ -101,6 +134,12 @@ export interface AgentSession {
    * не умеет. Вызывать, только когда агент свободен.
    */
   syncBackgroundTasks?(): Promise<void>
+  /**
+   * С какого времени агент ничего не делает, мс с начала эпохи: закончил последний ход, ничего
+   * не прислал после него и не ждёт ни сообщения, ни ответа пользователя. `null` — работает.
+   * Нет метода — агент этого не сообщает. По нему закрывается ход, конец которого потерялся.
+   */
+  idleSince?(): number | null
   /** Ответ пользователя на запрос агента — элемент ленты `approval` или `question` с этим `id`. */
   answer(itemId: string, answer: RequestAnswer): void
   /**

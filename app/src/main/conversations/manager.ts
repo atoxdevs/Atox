@@ -40,7 +40,7 @@ import type { AccountService } from '../accounts/service'
 import type { AgentDetector } from '../agents'
 import type { ChatLocation, ProjectStore } from '../store'
 import type { TokenCounts } from '../../shared/tokenSpend'
-import { limitsKey, mainAccountId } from '../../shared/accounts'
+import { limitsKey } from '../../shared/accounts'
 import { errorMessage } from './display'
 import { forkNote, handoffMessage, withForkNote, type ForkOrigin } from './handoff'
 import { PromiseCache } from './promiseCache'
@@ -60,7 +60,19 @@ import {
   withBackgroundRestart
 } from './recovery'
 import { settleItem, type QueuedMessage, type TranscriptStore } from './transcripts'
-import type { AgentDriver, AgentLaunch, AgentSession } from './types'
+import {
+  STUCK_TURN_CHECK_INTERVAL_MS,
+  isAgentWork,
+  isStaleInFlight,
+  isStuckWork
+} from './turnState'
+import type {
+  AgentDriver,
+  AgentLaunch,
+  AgentSession,
+  ChromeOutcome,
+  ChromeRoute
+} from './types'
 
 /**
  * Как часто сохранять ленту, пока агент пишет ответ: если Atox закроют посреди долгого хода,
@@ -143,6 +155,8 @@ interface Conversation {
   session: AgentSession | null
   /** Дополнительный аккаунт, под которым запущена сессия; `undefined` — основной. */
   sessionAccount: string | undefined
+  /** Путь сессии Claude к расширению Chrome (`ChromeRoute.key`); `undefined` — без браузера. */
+  sessionChrome?: string
   /**
    * Разговор на стороне агента (сессия Claude, тред Codex): по нему сессия, перезапущенная
    * ради новой модели или после перезапуска Atox, продолжает тот же разговор.
@@ -189,6 +203,8 @@ interface Conversation {
    * последнему сообщению в ленте.
    */
   unprompted: boolean
+  /** Когда чат стал занят — ходом или работой агента без сообщения; `null` — свободен. */
+  workingSince: number | null
   /** Сообщение, которое остановили, пока агент ещё запускался: отправлять его не нужно. */
   interruptedTurn: QueuedMessage | null
   /**
@@ -235,16 +251,18 @@ export interface ConversationServices {
   drivers: Record<AgentId, AgentDriver>
   /** Дополнительные аккаунты агентов: чат может работать под одним из них. */
   accounts: Pick<AccountService, 'has' | 'environmentFor'>
+  /** Claude in Chrome: как сессии аккаунта получить браузер. */
+  chrome?: {
+    route(account: string | undefined): ChromeRoute
+    routeKey(account: string | undefined): string
+    /** Чем кончился вызов браузера в сессии; возвращает подсказку агенту, если браузер не работает. */
+    noteResult(account: string | undefined, routeKey: string, outcome: ChromeOutcome): string | undefined
+  }
   transcripts: TranscriptStore
   /** Какие чаты посреди работы: после перезапуска Atox они продолжат её сами. */
   inFlight: InFlightStore
   /** Неотправленные сообщения чатов: удаляются вместе с чатом. */
   drafts?: Pick<DraftStore, 'delete'>
-  /**
-   * Аккаунт Claude, под которым работает Claude in Chrome во всех чатах (`mainAccountId` —
-   * основной); `null` — у каждого чата под его собственным аккаунтом.
-   */
-  chromeAccount?(): string | null
   /** Окружение процесса агента; с `chatId` — с переменными для команды `atox` этого чата. */
   environment(chatId?: string): Promise<Record<string, string>>
   onEvent(event: ConversationEvent): void
@@ -284,6 +302,8 @@ export class ConversationManager {
   private readonly knownCommands = new Map<string, AgentCommand[]>()
   /** Приложение закрывается: агенты больше не запускаются. */
   private closing = false
+  /** Страховка от хода, конец которого потерялся: см. `closeStuckWork`. */
+  private readonly stuckTimer: ReturnType<typeof setInterval>
   /** Сверка фоновых задач с процессом агента — у чатов, где они сейчас идут. */
   private readonly backgroundTimers = new Map<string, ReturnType<typeof setInterval>>()
   /**
@@ -310,6 +330,45 @@ export class ConversationManager {
     this.pendingResumes = new Map(services.inFlight.entries())
     this.pendingJobs = new Map(services.inFlight.backgroundEntries())
     this.leftoversStopped = services.inFlight.stopLeftovers()
+    this.stuckTimer = setInterval(() => this.closeStuckWork(), STUCK_TURN_CHECK_INTERVAL_MS)
+    this.stuckTimer.unref?.()
+  }
+
+  /**
+   * Страховка: чат считается занятым, а агент давно закончил ход и ничего не ждёт — конец
+   * хода потерялся. Ход закрывается, иначе чат «писал» бы вечно, а после перезапуска Atox
+   * просил бы агента продолжить то, что тот уже закончил.
+   */
+  private closeStuckWork(now = Date.now()): void {
+    if (this.closing) {
+      return
+    }
+    for (const [chatId, conversation] of this.loaded) {
+      const { session, turn } = conversation
+      const stuck =
+        !conversation.disposed &&
+        isStuckWork(
+          {
+            turn: turn !== null,
+            delivered: conversation.turnDelivered,
+            unprompted: conversation.unprompted,
+            waiting: conversation.recovery !== null || Boolean(conversation.snapshot.waitingFor),
+            hasSession: session !== null,
+            agentIdleSince: session?.idleSince?.() ?? null,
+            since: conversation.workingSince
+          },
+          now
+        )
+      if (!stuck) {
+        continue
+      }
+      console.warn(`Closing a turn the agent has already finished (chat ${chatId})`)
+      if (turn) {
+        this.finishTurn(chatId, conversation)
+      } else {
+        this.finishUnprompted(chatId, conversation)
+      }
+    }
   }
 
   /**
@@ -920,6 +979,7 @@ export class ConversationManager {
 
   closeAll(): void {
     this.closing = true
+    clearInterval(this.stuckTimer)
     // Работа, которую сейчас остановит выход, продолжится после следующего запуска.
     this.services.inFlight.freeze()
     for (const [chatId, conversation] of this.loaded) {
@@ -1127,6 +1187,7 @@ export class ConversationManager {
             queuePaused: queue.length > 0,
             turn: null,
             unprompted: false,
+            workingSince: null,
             interruptedTurn: null,
             turnAnswered: false,
             turnDelivered: false,
@@ -1144,10 +1205,16 @@ export class ConversationManager {
             restartingJobs: null
           }
           this.loaded.set(chatId, loaded)
-          const interrupted = this.pendingResumes.get(chatId)
+          let interrupted = this.pendingResumes.get(chatId)
           const jobs = this.pendingJobs.get(chatId)
           this.pendingResumes.delete(chatId)
           this.pendingJobs.delete(chatId)
+          // Лента говорит, что эта работа уже кончилась: продолжать её — значит просить агента
+          // повторить ответ, а чат был бы занят без дела.
+          if (interrupted && isStaleInFlight(interrupted, items)) {
+            interrupted = undefined
+            this.services.inFlight.delete(chatId)
+          }
           if (interrupted) {
             this.resumeAfterRestart(chatId, loaded, interrupted, jobs)
           } else if (jobs) {
@@ -1206,6 +1273,9 @@ export class ConversationManager {
     { text, images = [] }: { text?: string; images?: readonly string[] } = {}
   ): void {
     conversation.turn = next
+    // Агент работал сам: теперь эта работа — часть хода, и его конец заканчивает её.
+    conversation.unprompted = false
+    conversation.workingSince = Date.now()
     conversation.networkErrors = []
     conversation.turnFailed = false
     this.emit(chatId, conversation, { type: 'tokens', turnTokens: 0 })
@@ -1330,6 +1400,7 @@ export class ConversationManager {
       return
     }
     conversation.unprompted = true
+    conversation.workingSince = Date.now()
     this.updateRunning(chatId, conversation)
     this.trackInFlight(chatId, conversation)
   }
@@ -1416,6 +1487,28 @@ export class ConversationManager {
         conversation.session &&
         conversation.sessionAgent === agent &&
         (!scope || conversation.sessionAccount === scope.account)
+      ) {
+        conversation.stale = true
+        this.restartIfIdle(conversation)
+      }
+    }
+  }
+
+  /**
+   * Расширение Chrome нашлось под другим аккаунтом Claude: сессии, которые получали браузер
+   * по-старому, перезапускаются — свободные сразу, занятые после ответа.
+   */
+  chromeRouteChanged(): void {
+    const chrome = this.services.chrome
+    if (!chrome) {
+      return
+    }
+    for (const conversation of this.loaded.values()) {
+      if (
+        conversation.session &&
+        conversation.sessionAgent === 'claude' &&
+        conversation.sessionChrome !== undefined &&
+        conversation.sessionChrome !== chrome.routeKey(conversation.sessionAccount)
       ) {
         conversation.stale = true
         this.restartIfIdle(conversation)
@@ -1582,6 +1675,8 @@ export class ConversationManager {
     const account = this.accountOf(this.findChat(chatId).chat, agent)
     conversation.sessionAccount = account
     const launch = await this.launch(agent, directory, chatId, account)
+    const chrome = agent === 'claude' ? this.services.chrome?.route(account) : undefined
+    conversation.sessionChrome = chrome?.key
     // Чат удалили или приложение закрывается, пока агент запускался: запускать его уже незачем.
     if (conversation.disposed || this.closing) {
       throw new Error('The chat was closed.')
@@ -1625,6 +1720,11 @@ export class ConversationManager {
         ...launch,
         openLink: (url) => this.services.openLink(url),
         onAccountChanged: () => this.accountSignedIn(agent, { account }),
+        ...(chrome && {
+          chrome,
+          onChromeResult: (outcome: ChromeOutcome) =>
+            this.services.chrome?.noteResult(account, chrome.key, outcome)
+        }),
         ...(resumedId && { sessionId: resumedId }),
         selection: {
           ...(sameAgent && chat.model && { model: chat.model }),
@@ -1660,6 +1760,10 @@ export class ConversationManager {
           }
           if (WORK_KINDS.has(item.kind)) {
             this.noteAnswer(chatId, conversation, session)
+          }
+          // Вывод команды Atox (вход в аккаунт, Remote Control) приходит и вне хода, но это не
+          // работа агента: конца хода после него не будет, и чат остался бы занятым навсегда.
+          if (isAgentWork(item)) {
             this.noteActivity(chatId, conversation, session)
           }
           this.emit(chatId, conversation, { type: 'item', item })
@@ -1727,7 +1831,8 @@ export class ConversationManager {
           }
         },
         remoteMessage: (text) => {
-          if (abandoned || conversation.session !== session) {
+          // Пустое сообщение в ленте было бы пустым пузырём.
+          if (abandoned || conversation.session !== session || !text.trim()) {
             return
           }
           // Сообщение с телефона: агент уже работает над ним, в ленте оно встаёт как обычное.
@@ -1968,6 +2073,8 @@ export class ConversationManager {
     conversation.queuePaused = false
     conversation.lastAgent = reopened.agent
     conversation.turn = reopened
+    conversation.unprompted = false
+    conversation.workingSince = Date.now()
     conversation.turnAnswered = answered
     conversation.turnDelivered = delivered
     conversation.networkErrors = []
@@ -2062,15 +2169,18 @@ export class ConversationManager {
       return
     }
     const { turn } = conversation
+    const since = conversation.workingSince ?? Date.now()
     if (turn) {
       this.services.inFlight.set(chatId, {
         turn,
         delivered: conversation.turnDelivered,
-        answered: conversation.turnAnswered
+        answered: conversation.turnAnswered,
+        since
       })
     } else if (conversation.unprompted) {
-      this.services.inFlight.set(chatId, { delivered: true, answered: true })
+      this.services.inFlight.set(chatId, { delivered: true, answered: true, since })
     } else {
+      conversation.workingSince = null
       this.services.inFlight.delete(chatId)
     }
   }
@@ -2253,42 +2363,11 @@ export class ConversationManager {
       )
     }
     const env = await this.services.environment(chatId)
-    const chromeEnv = chatId ? await this.chromeEnvironment(agent, account, env) : undefined
     return {
       executable,
       cwd,
-      env: { ...env, ...(await this.services.accounts.environmentFor(agent, account, env)) },
-      ...(chromeEnv && { chromeEnv })
+      env: { ...env, ...(await this.services.accounts.environmentFor(agent, account, env)) }
     }
-  }
-
-  /**
-   * Окружение Claude in Chrome, если для Chrome выбран аккаунт, отличный от аккаунта чата
-   * (`account`, без него — основной). Выбранного аккаунта больше нет — Chrome работает под
-   * аккаунтом чата, как без выбора.
-   */
-  private async chromeEnvironment(
-    agent: AgentId,
-    account: string | undefined,
-    env: Record<string, string>
-  ): Promise<Record<string, string> | undefined> {
-    const chosen = agent === 'claude' ? (this.services.chromeAccount?.() ?? null) : null
-    if (chosen === null) {
-      return undefined
-    }
-    if (chosen === mainAccountId(agent)) {
-      // Основной аккаунт — окружение без папки дополнительного, как в терминале.
-      return account ? env : undefined
-    }
-    if (chosen === account || !this.services.accounts.has(agent, chosen)) {
-      return undefined
-    }
-    return { ...env, ...(await this.services.accounts.environmentFor(agent, chosen, env)) }
-  }
-
-  /** Для Claude in Chrome выбрали другой аккаунт: сессии Claude перезапускаются с ним. */
-  chromeAccountChanged(): void {
-    this.restartSessions('claude')
   }
 
   /** Лимиты подписки аккаунта агента без сессии чата — отдельным процессом агента. */

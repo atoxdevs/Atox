@@ -37,7 +37,7 @@ import type { AccountIdentity } from '../../shared/accounts'
 import { AsyncQueue } from './asyncQueue'
 import { isAuthError } from './authErrors'
 import { toCatalog } from './claudeCatalog'
-import { claudeChrome, type ClaudeChrome } from './claudeChrome'
+import { chromeLaunch, type ChromeLaunch } from './claudeChrome'
 import { readClaudeCommandFiles } from './claudeCommandFiles'
 import { readClaudeMcpServers, readClaudePlugins, readClaudeSkills } from './claudeIntegrations'
 import { namesAnotherAccount, remoteMessageText } from './claudeRemoteControl'
@@ -617,20 +617,32 @@ class ClaudeSession implements AgentSession {
   private compaction: CompactionItem | null = null
   /** Токены ответа на текущее сообщение: законченные сообщения модели и то, что пишется сейчас. */
   private readonly turnTokens = { finished: 0, message: 0, estimate: 0, reported: 0 }
-  /** Claude in Chrome под аккаунтом, выбранным для Chrome; `null` — Chrome чата под его аккаунтом. */
-  private readonly chrome: ClaudeChrome | null
+  /** Как сессия получает Claude in Chrome: `--chrome` или сервер под аккаунтом расширения. */
+  private readonly chrome: ChromeLaunch
 
   constructor(
     private readonly options: SessionOptions,
     private readonly events: SessionEvents
   ) {
-    const { sessionId, selection, chromeEnv } = options
+    const { sessionId, selection } = options
     this.requests = new UserRequests(events)
-    this.chrome = chromeEnv ? claudeChrome(options.executable, chromeEnv) : null
+    const launch = launchOptions(options)
+    const chrome = chromeLaunch(
+      options.chrome,
+      options.onChromeResult && ((outcome) => options.onChromeResult?.(outcome))
+    )
+    this.chrome = chrome
     this.session = query({
       prompt: this.input,
       options: {
-        ...launchOptions(options),
+        ...launch,
+        systemPrompt: {
+          type: 'preset',
+          preset: 'claude_code',
+          append: `${ATOX_SYSTEM_PROMPT}\n\n${chrome.prompt}`
+        },
+        ...(chrome.mcpServers && { mcpServers: chrome.mcpServers }),
+        hooks: chrome.hooks,
         ...(sessionId && { resume: sessionId }),
         ...(selection?.model && { model: selection.model }),
         // Эффорт не выбран — тот, что показан в меню как «по умолчанию».
@@ -649,12 +661,9 @@ class ClaudeSession implements AgentSession {
         // чата обрывает только ход и задачи не трогает. Без кнопки флаг включать нельзя:
         // зависшую задачу было бы нечем остановить.
         perTaskStopAffordance: true,
-        ...(this.chrome && { mcpServers: { [this.chrome.server.name]: this.chrome.server } }),
         extraArgs: {
-          // Claude in Chrome: через SDK Claude Code поднимает его только с этим флагом. Нет
-          // расширения или вход не через claude.ai — инструменты браузера просто не появятся.
-          // Для Chrome выбран другой аккаунт — сервер уже передан выше, свой не нужен.
-          ...(!this.chrome && { chrome: null }),
+          // Claude in Chrome: `--chrome` или сервер браузера под аккаунтом расширения.
+          ...chrome.extraArgs,
           // Сообщения, пришедшие не от Atox (с телефона через Remote Control), Claude Code
           // возвращает повтором: так они видны в ленте. Свои повторы Atox узнаёт по `uuid`.
           'replay-user-messages': null
@@ -720,6 +729,18 @@ class ClaudeSession implements AgentSession {
   private turnMessage: { uuid: string; waiting: boolean } | null = null
   /** Сообщение с телефона, текст которого уже показан: ответ на него придерживать незачем. */
   private shownRemoteMessage: string | null = null
+  /**
+   * Когда Claude Code закончил последний ход (`result`); `null` — после него он уже что-то
+   * прислал, то есть работает.
+   */
+  private finishedAt: number | null = Date.now()
+
+  idleSince(): number | null {
+    if (this.turnMessage || this.remoteTurn || this.requests.hasPending()) {
+      return null
+    }
+    return this.finishedAt
+  }
   /**
    * Claude Code взялся за сообщение не от Atox, а его текст ещё не пришёл: ответ на него
    * придерживается, чтобы в ленте встать под сообщением, а не над ним.
@@ -873,7 +894,7 @@ class ClaudeSession implements AgentSession {
     this.requests.cancelAll()
     this.input.end()
     this.session.close()
-    void this.chrome?.close()
+    void this.chrome.close()
   }
 
   /** Вызов, о котором Claude Code спрашивает пользователя: вопросы, план или разрешение. */
@@ -971,7 +992,7 @@ class ClaudeSession implements AgentSession {
       this.reportError(errorMessage(error))
     } finally {
       this.requests.cancelAll()
-      void this.chrome?.close()
+      void this.chrome.close()
       this.events.closed()
     }
   }
@@ -1076,6 +1097,9 @@ class ClaudeSession implements AgentSession {
     if ('parent_tool_use_id' in message && message.parent_tool_use_id) {
       return
     }
+    if (message.type === 'assistant' || message.type === 'user' || message.type === 'stream_event') {
+      this.finishedAt = null
+    }
     switch (message.type) {
       case 'system':
         if (message.subtype === 'init') {
@@ -1155,6 +1179,7 @@ class ClaudeSession implements AgentSession {
           this.updateCompaction({ status: 'failed' })
         }
         this.compaction = null
+        this.finishedAt = Date.now()
         this.events.spent({
           input: message.usage.input_tokens,
           output: message.usage.output_tokens,
@@ -1412,10 +1437,11 @@ class ClaudeSession implements AgentSession {
       const item = this.tools.get(block.tool_use_id)
       if (item) {
         this.tools.delete(block.tool_use_id)
+        const output = toolResultText(block.content)
         this.events.item({
           ...item,
           status: block.is_error ? 'failed' : 'done',
-          output: limitOutput(toolResultText(block.content))
+          output: limitOutput(output)
         })
       }
     }

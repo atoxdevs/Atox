@@ -286,6 +286,11 @@ export class AccountService {
     }
   }
 
+  /** Как запустить агента под аккаунтом `accountId` — основным или дополнительным. */
+  launchOf(accountId: string): Promise<AgentLaunch> {
+    return this.launch(this.find(accountId))
+  }
+
   private async launch(account: Account): Promise<AgentLaunch> {
     const executable = await this.services.agents.executable(account.agent)
     if (!executable) {

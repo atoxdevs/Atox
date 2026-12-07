@@ -508,7 +508,10 @@ export class ProjectStore {
     }
   }
 
-  /** Закрепляет чат верхнего уровня наверху проекта или открепляет его. */
+  /**
+   * Закрепляет чат наверху его списка или открепляет: чат верхнего уровня — наверху проекта,
+   * помощника или ответвление — наверху дочерних чатов своего чата.
+   */
   setChatPinned(chatId: string, pinned: boolean): void {
     const project = this.findChat(chatId)?.project
     const chats = project && pinChatInList(project.chats, chatId, pinned)
