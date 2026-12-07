@@ -1,6 +1,7 @@
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import type { CallToolRequest } from '@modelcontextprotocol/sdk/types.js'
 import type { AgentLaunch } from '../conversations/types'
+import { isChromeDisconnected } from './outcome'
 import { resultText, startChromeServer } from './probe'
 
 /** Сервер браузера без вызовов столько времени останавливается: процесс Claude Code не бесплатен. */
@@ -73,7 +74,7 @@ export class ChromeRelayHub {
       const call = async () =>
         (await this.server()).callTool(params, undefined, { timeout: TOOL_CALL_TIMEOUT_MS })
       const result = await call()
-      if (!resultText(result)?.startsWith('Browser extension is not connected')) {
+      if (!isChromeDisconnected(resultText(result))) {
         return result
       }
       await new Promise((resolve) => setTimeout(resolve, RECONNECT_RETRY_MS))

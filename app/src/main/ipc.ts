@@ -634,7 +634,11 @@ export function registerIpcHandlers({
       accounts.cancelSignIn(accountId)
     }
   })
-  ipcMain.handle(IpcChannel.ChromeStatus, () => chrome.status())
+  ipcMain.handle(IpcChannel.ChromeStatus, () => {
+    // Открыли настройки Chrome: давнюю неудачную проверку стоит повторить.
+    chrome.refreshStale()
+    return chrome.status()
+  })
   ipcMain.handle(IpcChannel.ChromeReconnect, () => chrome.reconnect())
 
   ipcMain.on(IpcChannel.SettingsGet, (event) => {

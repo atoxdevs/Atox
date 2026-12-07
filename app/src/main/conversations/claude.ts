@@ -37,7 +37,7 @@ import type { AccountIdentity } from '../../shared/accounts'
 import { AsyncQueue } from './asyncQueue'
 import { isAuthError } from './authErrors'
 import { toCatalog } from './claudeCatalog'
-import { chromeLaunch, isChromeDisconnected, type ChromeLaunch } from './claudeChrome'
+import { chromeLaunch, type ChromeLaunch } from './claudeChrome'
 import { readClaudeCommandFiles } from './claudeCommandFiles'
 import { readClaudeMcpServers, readClaudePlugins, readClaudeSkills } from './claudeIntegrations'
 import { namesAnotherAccount, remoteMessageText } from './claudeRemoteControl'
@@ -627,7 +627,10 @@ class ClaudeSession implements AgentSession {
     const { sessionId, selection } = options
     this.requests = new UserRequests(events)
     const launch = launchOptions(options)
-    const chrome = chromeLaunch(options.chrome)
+    const chrome = chromeLaunch(
+      options.chrome,
+      options.onChromeResult && ((outcome) => options.onChromeResult?.(outcome))
+    )
     this.chrome = chrome
     this.session = query({
       prompt: this.input,
@@ -639,6 +642,7 @@ class ClaudeSession implements AgentSession {
           append: `${ATOX_SYSTEM_PROMPT}\n\n${chrome.prompt}`
         },
         ...(chrome.mcpServers && { mcpServers: chrome.mcpServers }),
+        hooks: chrome.hooks,
         ...(sessionId && { resume: sessionId }),
         ...(selection?.model && { model: selection.model }),
         // Эффорт не выбран — тот, что показан в меню как «по умолчанию».
@@ -1434,9 +1438,6 @@ class ClaudeSession implements AgentSession {
       if (item) {
         this.tools.delete(block.tool_use_id)
         const output = toolResultText(block.content)
-        if (isChromeDisconnected(output)) {
-          this.options.onChromeDisconnected?.()
-        }
         this.events.item({
           ...item,
           status: block.is_error ? 'failed' : 'done',
