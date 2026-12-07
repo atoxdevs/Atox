@@ -157,7 +157,8 @@ export const Timeline = memo(function Timeline({
  * фоновые задачи), не показывается: о нём говорит строка под ним.
  */
 function UserMessageView({ item }: { item: UserItem }) {
-  if (item.automatic) {
+  // Сообщение без текста и вложений показывать нечем: пустого пузыря быть не должно.
+  if (item.automatic || (!item.text.trim() && !item.images?.length && !item.files?.length)) {
     return null
   }
   return (

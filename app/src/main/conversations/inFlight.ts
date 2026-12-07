@@ -3,6 +3,7 @@ import type { BackgroundTaskKind } from '../../shared/conversation'
 import { JsonFileWriter, readVersionedJson } from '../jsonFile'
 import { runningAgentProcesses, stopLeftoverAgents, type AgentProcess } from './agentProcesses'
 import type { QueuedMessage } from './transcripts'
+import { isStaleInFlight } from './turnState'
 
 const IN_FLIGHT_VERSION = 1
 
@@ -20,6 +21,11 @@ export interface InFlightTurn {
   delivered: boolean
   /** Агент уже начал отвечать: сообщение у него в разговоре, продолжать — просьбой продолжить. */
   answered: boolean
+  /**
+   * Когда началась эта работа, мс с начала эпохи: если сообщение в ленте закончилось позже,
+   * запись устарела. Нет — запись от прежней сборки.
+   */
+  since?: number
 }
 
 /**
@@ -74,9 +80,13 @@ export class InFlightStore {
         return undefined
       }
     )
+    let dropped = false
     for (const [chatId, entry] of Object.entries(data?.chats ?? {})) {
-      if (isInFlightTurn(entry)) {
+      // Испорченная или устаревшая запись не продолжает ход и не держит чат занятым.
+      if (isInFlightTurn(entry) && !isStaleInFlight(entry, null)) {
         store.chats.set(chatId, entry)
+      } else {
+        dropped = true
       }
     }
     for (const [chatId, jobs] of Object.entries(data?.background ?? {})) {
@@ -86,6 +96,9 @@ export class InFlightStore {
       }
     }
     store.agents = Array.isArray(data?.agents) ? data.agents.filter(isAgentProcess) : []
+    if (dropped) {
+      store.save()
+    }
     return store
   }
 
@@ -144,7 +157,8 @@ export class InFlightStore {
       current.turn?.item.id === entry.turn?.item.id &&
       current.turn?.text === entry.turn?.text &&
       current.delivered === entry.delivered &&
-      current.answered === entry.answered
+      current.answered === entry.answered &&
+      current.since === entry.since
     ) {
       return
     }
@@ -253,6 +267,9 @@ function isInFlightTurn(value: unknown): value is InFlightTurn {
     return false
   }
   if (typeof entry.delivered !== 'boolean' || typeof entry.answered !== 'boolean') {
+    return false
+  }
+  if (entry.since !== undefined && typeof entry.since !== 'number') {
     return false
   }
   const turn = entry.turn
