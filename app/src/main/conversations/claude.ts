@@ -726,6 +726,18 @@ class ClaudeSession implements AgentSession {
   /** Сообщение с телефона, текст которого уже показан: ответ на него придерживать незачем. */
   private shownRemoteMessage: string | null = null
   /**
+   * Когда Claude Code закончил последний ход (`result`); `null` — после него он уже что-то
+   * прислал, то есть работает.
+   */
+  private finishedAt: number | null = Date.now()
+
+  idleSince(): number | null {
+    if (this.turnMessage || this.remoteTurn || this.requests.hasPending()) {
+      return null
+    }
+    return this.finishedAt
+  }
+  /**
    * Claude Code взялся за сообщение не от Atox, а его текст ещё не пришёл: ответ на него
    * придерживается, чтобы в ленте встать под сообщением, а не над ним.
    */
@@ -1081,6 +1093,9 @@ class ClaudeSession implements AgentSession {
     if ('parent_tool_use_id' in message && message.parent_tool_use_id) {
       return
     }
+    if (message.type === 'assistant' || message.type === 'user' || message.type === 'stream_event') {
+      this.finishedAt = null
+    }
     switch (message.type) {
       case 'system':
         if (message.subtype === 'init') {
@@ -1160,6 +1175,7 @@ class ClaudeSession implements AgentSession {
           this.updateCompaction({ status: 'failed' })
         }
         this.compaction = null
+        this.finishedAt = Date.now()
         this.events.spent({
           input: message.usage.input_tokens,
           output: message.usage.output_tokens,

@@ -11,6 +11,14 @@ import {
   withBackgroundRestart,
   recoveryDelay
 } from '../src/main/conversations/recovery.ts'
+import {
+  STUCK_TURN_MS,
+  isAgentWork,
+  isStaleInFlight,
+  isStuckWork,
+  type WorkState
+} from '../src/main/conversations/turnState.ts'
+import type { TimelineItem } from '../src/shared/conversation.ts'
 
 const transient = [
   'API Error: Connection error.',
@@ -96,6 +104,76 @@ assert.ok(RECOVERY_ATTEMPTS > 3, 'more than the old three attempts')
   // Вместе с продолжением хода — одно сообщение: сначала задачи, затем продолжение.
   const merged = withBackgroundRestart('Continue from where you stopped.', jobs, now)
   assert.equal(merged, `${message}\n\nContinue from where you stopped.`)
+}
+
+// Чат не должен оставаться занятым после того, как агент закончил ход.
+{
+  // Вывод команды Atox — «Signed in to Claude.» после кнопки входа — не работа агента: из-за
+  // него чат «писал» вечно.
+  assert.equal(isAgentWork({ kind: 'assistant', id: 'a', text: 'Signed in to Claude.', commandOutput: true }), false)
+  assert.equal(isAgentWork({ kind: 'assistant', id: 'b', text: 'Ответ' }), true)
+  assert.equal(isAgentWork({ kind: 'reasoning', id: 'c', text: '…' }), true)
+  assert.equal(isAgentWork({ kind: 'error', id: 'd', message: 'Failed to authenticate' }), false)
+
+  const user = (id: string, extra: object = {}): TimelineItem =>
+    ({ kind: 'user', id, text: id, agent: 'claude', createdAt: 1_000, ...extra }) as TimelineItem
+  const turn = (id: string) => ({
+    item: { kind: 'user' as const, id, text: id, agent: 'claude' as const, createdAt: 1_000 },
+    text: id,
+    images: [],
+    agent: 'claude' as const
+  })
+  // Запись как у пользователя: без сообщения и без времени начала — выбрасывается и при
+  // чтении файла, и с лентой.
+  const legacy = { delivered: true, answered: true }
+  assert.equal(isStaleInFlight(legacy, null), true)
+  assert.equal(isStaleInFlight(legacy, [user('u1', { finishedAt: 5_000 })]), true)
+  // Работа агента без сообщения, начатая после конца последнего хода, продолжается.
+  const unprompted = { delivered: true, answered: true, since: 6_000 }
+  assert.equal(isStaleInFlight(unprompted, null), false)
+  assert.equal(isStaleInFlight(unprompted, [user('u1', { finishedAt: 5_000 })]), false)
+  // …а законченная уже после её начала — нет.
+  assert.equal(isStaleInFlight(unprompted, [user('u1', { finishedAt: 7_000 })]), true)
+  // Ход, который прервал выход из Atox (он заканчивает ход остановкой), продолжается.
+  const running = { turn: turn('u2'), delivered: true, answered: true, since: 6_000 }
+  assert.equal(isStaleInFlight(running, [user('u2', { finishedAt: 9_000, stopped: true })]), false)
+  assert.equal(isStaleInFlight(running, [user('u2')]), false)
+  // Сообщение ещё не записано в ленту — продолжается.
+  assert.equal(isStaleInFlight(running, []), false)
+  // Ход уже отвечен и закончен — запись устарела.
+  assert.equal(isStaleInFlight(running, [user('u2', { finishedAt: 9_000 })]), true)
+  // Ход, открытый заново после прежнего конца (повтор), продолжается.
+  assert.equal(isStaleInFlight(running, [user('u2', { finishedAt: 2_000 })]), false)
+  // Запись прежней сборки с сообщением, которое уже закончено, — устарела.
+  const { since: _since, ...oldTurn } = running
+  assert.equal(isStaleInFlight(oldTurn, [user('u2', { finishedAt: 9_000 })]), true)
+  assert.equal(isStaleInFlight(oldTurn, [user('u2')]), false)
+
+  const idle: WorkState = {
+    turn: false,
+    delivered: false,
+    unprompted: true,
+    waiting: false,
+    hasSession: true,
+    agentIdleSince: 10_000,
+    since: 20_000
+  }
+  const at = (ms: number) => 20_000 + ms
+  // Агент закончил ход, а чат всё ещё «пишет»: закрывается через STUCK_TURN_MS, не раньше.
+  assert.equal(isStuckWork(idle, at(STUCK_TURN_MS - 1)), false)
+  assert.equal(isStuckWork(idle, at(STUCK_TURN_MS)), true)
+  // Агент работает (последний ход не закончен) — ход не трогается сколько угодно.
+  assert.equal(isStuckWork({ ...idle, agentIdleSince: null }, at(10 * STUCK_TURN_MS)), false)
+  // Сессии нет — работа «сама по себе» не кончится никогда: закрывается сразу.
+  assert.equal(isStuckWork({ ...idle, hasSession: false, agentIdleSince: null }, at(0)), true)
+  // Ход по сообщению: пока сообщение не ушло агенту или ход ждёт повтора — не трогается.
+  const answered = { ...idle, unprompted: false, turn: true, delivered: true }
+  assert.equal(isStuckWork(answered, at(STUCK_TURN_MS)), true)
+  assert.equal(isStuckWork({ ...answered, delivered: false }, at(10 * STUCK_TURN_MS)), false)
+  assert.equal(isStuckWork({ ...answered, waiting: true }, at(10 * STUCK_TURN_MS)), false)
+  assert.equal(isStuckWork({ ...answered, hasSession: false }, at(10 * STUCK_TURN_MS)), false)
+  // Свободный чат не трогается.
+  assert.equal(isStuckWork({ ...idle, unprompted: false }, at(10 * STUCK_TURN_MS)), false)
 }
 
 console.log(
