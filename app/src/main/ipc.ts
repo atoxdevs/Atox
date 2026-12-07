@@ -41,6 +41,7 @@ import type { PlanLimitsMonitor } from './planLimits'
 import type { TokenSpendLedger } from './tokenSpend'
 import { openFileLink } from './fileLinks'
 import { readImage, saveImageAs } from './images'
+import { attachmentInfo, readAttachment, revealAttachment } from './attachmentFiles'
 import { savePastedImage } from './pastedImages'
 import type { DraftStore } from './drafts'
 import { pickFiles } from './pickedFiles'
@@ -502,6 +503,15 @@ export function registerIpcHandlers({
     openFileLink(String(path), typeof baseDirectory === 'string' ? baseDirectory : undefined)
   )
 
+  ipcMain.handle(IpcChannel.AttachmentsInfo, (_event, path: unknown) =>
+    attachmentInfo(String(path))
+  )
+  ipcMain.handle(IpcChannel.AttachmentsRead, (_event, path: unknown) =>
+    readAttachment(String(path))
+  )
+  ipcMain.handle(IpcChannel.AttachmentsReveal, (_event, path: unknown) =>
+    revealAttachment(String(path))
+  )
   ipcMain.handle(IpcChannel.ImagesRead, (_event, path: string) => readImage(path))
   ipcMain.handle(IpcChannel.ImagesSaveAs, (event, path: string) =>
     saveImageAs(BrowserWindow.fromWebContents(event.sender), path)

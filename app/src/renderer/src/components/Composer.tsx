@@ -7,7 +7,7 @@ import {
   useState,
   type KeyboardEvent
 } from 'react'
-import { ArrowUp, CircleAlert, FileText, LoaderCircle, Plus, Square, X } from 'lucide-react'
+import { ArrowUp, CircleAlert, FileText, FileX, LoaderCircle, Plus, Square, X } from 'lucide-react'
 import {
   isChatCommand,
   type AgentCommand,
@@ -42,6 +42,11 @@ import { slashTokenAt } from '../lib/slashToken'
 import { currentModel, matchEffort, matchModel, modelConfiguration } from '../lib/modelSelection'
 import { CommandMenu, filterCommands } from './CommandMenu'
 import { ImageViewer } from './ImageViewer'
+import {
+  attachmentTooltip,
+  useAttachmentInfo,
+  useAttachmentOpener
+} from '../lib/attachmentFiles'
 import { imageContextMenu, type ShownImage } from '../lib/imageActions'
 import { findAgent } from '../../../shared/agents'
 import { AccountPicker } from './AccountPicker'
@@ -100,6 +105,7 @@ export const Composer = memo(function Composer({
   const setText = (value: string) => update(() => ({ text: value }))
   const setError = (value: string | null) => update(() => ({ error: value }))
   const [viewedImage, setViewedImage] = useState<ShownImage | null>(null)
+  const attachmentOpener = useAttachmentOpener()
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const hasContent = text.trim().length > 0 || attachments.length > 0
   // Пока вложение готовится, сообщение ушло бы без него.
@@ -603,7 +609,7 @@ export const Composer = memo(function Composer({
                 key={attachment.path}
                 className="composer__attachment"
                 data-kind={attachment.kind}
-                title={attachment.path}
+                title={attachment.kind === 'image' ? attachment.path : undefined}
               >
                 {attachment.kind === 'image' ? (
                   <button
@@ -624,10 +630,7 @@ export const Composer = memo(function Composer({
                     <img src={attachment.preview} alt="" />
                   </button>
                 ) : (
-                  <>
-                    <FileText className="icon composer__attachment-icon" aria-hidden />
-                    <span className="composer__attachment-name">{fileName(attachment.path)}</span>
-                  </>
+                  <ComposerFile path={attachment.path} opener={attachmentOpener} />
                 )}
                 <button
                   type="button"
@@ -725,6 +728,37 @@ export const Composer = memo(function Composer({
         </div>
       </div>
       {viewedImage && <ImageViewer image={viewedImage} onClose={() => setViewedImage(null)} />}
+      {attachmentOpener.viewer}
     </form>
   )
 })
+
+/** Приложенный файл в поле ввода: клик открывает его, пропавший помечен «File not found». */
+function ComposerFile({
+  path,
+  opener
+}: {
+  path: string
+  opener: ReturnType<typeof useAttachmentOpener>
+}) {
+  const info = useAttachmentInfo(path)
+  const missing = info === null
+  return (
+    <button
+      type="button"
+      className="composer__attachment-file"
+      data-missing={missing || undefined}
+      aria-label={missing ? `${fileName(path)} — file not found` : `Open ${fileName(path)}`}
+      title={attachmentTooltip(path, info)}
+      onClick={() => opener.open(path)}
+      onContextMenu={opener.contextMenu(path)}
+    >
+      {missing ? (
+        <FileX className="icon composer__attachment-icon" aria-hidden />
+      ) : (
+        <FileText className="icon composer__attachment-icon" aria-hidden />
+      )}
+      <span className="composer__attachment-name">{fileName(path)}</span>
+    </button>
+  )
+}

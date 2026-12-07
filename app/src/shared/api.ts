@@ -1,4 +1,5 @@
 import type { ProjectFileContent, ProjectFileList } from './projectFiles'
+import type { AttachmentInfo } from './attachmentFiles'
 import type { AgentAccount } from './accounts'
 import type { ChromeStatus } from './chrome'
 import type { AgentCliStatus } from './agentCli'
@@ -247,6 +248,15 @@ export interface AtoxApi {
      * сайт — его заголовок и описание. `null` — показать нечего.
      */
     preview(url: string, chatId?: string): Promise<LinkPreview | null>
+  }
+  /** Файлы, приложенные к сообщениям: путь абсолютный. */
+  attachments: {
+    /** Есть ли файл, размер и чем его открыть; `null` — файла больше нет. */
+    info(path: string): Promise<AttachmentInfo>
+    /** Текст файла для встроенного просмотра. */
+    read(path: string): Promise<ProjectFileContent>
+    /** Показывает файл в Finder. */
+    reveal(path: string): Promise<void>
   }
   images: {
     /** Картинка с диска как data URL; `null` — файла нет, он слишком большой или это не картинка. */
@@ -554,6 +564,9 @@ export const IpcChannel = {
   DraftsList: 'drafts:list',
   DraftsSave: 'drafts:save',
   LinksPreview: 'links:preview',
+  AttachmentsInfo: 'attachments:info',
+  AttachmentsRead: 'attachments:read',
+  AttachmentsReveal: 'attachments:reveal',
   ImagesRead: 'images:read',
   ImagesSaveAs: 'images:save-as',
   GitBranches: 'git:branches',

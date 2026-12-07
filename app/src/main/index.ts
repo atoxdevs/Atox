@@ -31,6 +31,7 @@ import {
   CANVAS_VENDOR_DIRECTORY
 } from '../shared/canvasRuntime'
 import { handleImageProtocol, IMAGE_SCHEME } from './imageProtocol'
+import { ATTACHMENT_SCHEME, handleAttachmentProtocol } from './attachmentFiles'
 import { CANVAS_SCHEME, handleCanvasProtocol } from './canvas/protocol'
 import { canvasResourcePath } from './canvas/resources'
 import { CanvasService } from './canvas/service'
@@ -124,11 +125,12 @@ if (!app.isPackaged) {
 const isPrimaryInstance = app.requestSingleInstanceLock()
 
 // Схемы объявляются до готовности приложения и одним вызовом: следующий вызов отменил бы прежний.
-protocol.registerSchemesAsPrivileged([IMAGE_SCHEME, CANVAS_SCHEME])
+protocol.registerSchemesAsPrivileged([IMAGE_SCHEME, ATTACHMENT_SCHEME, CANVAS_SCHEME])
 
 async function bootstrap(): Promise<void> {
   await app.whenReady()
   handleImageProtocol()
+  handleAttachmentProtocol()
 
   const userData = app.getPath('userData')
   const store = await ProjectStore.load(join(userData, STORE_FILE_NAME))

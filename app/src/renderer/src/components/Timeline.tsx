@@ -5,6 +5,7 @@ import {
   CircleAlert,
   FoldVertical,
   FileText,
+  FileX,
   Image as ImageIcon,
   GripVertical,
   LoaderCircle,
@@ -24,9 +25,13 @@ import {
 } from '../lib/conversationText'
 import { fileName, useImagePreview } from '../lib/attachments'
 import { answerIndices } from '../lib/turnAnswer'
-import { ImageViewer } from './ImageViewer'
 import { GeneratedImage } from './GeneratedImage'
-import { imageContextMenu, type ShownImage } from '../lib/imageActions'
+import { imageContextMenu } from '../lib/imageActions'
+import {
+  attachmentTooltip,
+  useAttachmentInfo,
+  useAttachmentOpener
+} from '../lib/attachmentFiles'
 import { AgentIcon } from './AgentIcon'
 import { ApprovalCard } from './ApprovalCard'
 import { QuestionCard } from './QuestionCard'
@@ -345,44 +350,71 @@ interface MessageAttachmentsProps {
 
 /**
  * Вложения сообщения одним рядом над его текстом: картинки, затем файлы. Клик по картинке
- * открывает её на весь экран.
+ * открывает её на весь экран, по файлу — во встроенном просмотре или программой по умолчанию.
  */
 function MessageAttachments({ images, files }: MessageAttachmentsProps) {
-  const [viewed, setViewed] = useState<ShownImage | null>(null)
+  const opener = useAttachmentOpener()
   return (
     <ul className="message__attachments">
       {images.map((path) => (
-        <MessageImage key={path} path={path} onOpen={setViewed} />
+        <MessageImage key={path} path={path} opener={opener} />
       ))}
       {files.map((path) => (
-        <li key={path} className="message__file" title={path}>
-          <FileText className="icon" aria-hidden />
-          <span className="message__file-name">{fileName(path)}</span>
-        </li>
+        <MessageFile key={path} path={path} opener={opener} />
       ))}
-      {viewed && <ImageViewer image={viewed} onClose={() => setViewed(null)} />}
+      {opener.viewer}
     </ul>
   )
 }
 
+type Opener = ReturnType<typeof useAttachmentOpener>
+
 /** Картинка из сообщения: превью, пока файл читается или пропал, — значок. */
-function MessageImage({ path, onOpen }: { path: string; onOpen(image: ShownImage): void }) {
+function MessageImage({ path, opener }: { path: string; opener: Opener }) {
   const preview = useImagePreview(path)
+  const info = useAttachmentInfo(path)
+  const missing = preview === null && info === null
   return (
-    <li className="message__image" title={path}>
-      {preview ? (
-        <button
-          type="button"
-          className="message__image-button"
-          aria-label="Open image"
-          onClick={() => onOpen({ src: preview, path })}
-          onContextMenu={imageContextMenu({ src: preview, path })}
-        >
-          <img src={preview} alt="" />
-        </button>
-      ) : (
-        <ImageIcon className="icon" />
-      )}
+    <li className="message__image" data-missing={missing || undefined}>
+      <button
+        type="button"
+        className="message__image-button"
+        aria-label={missing ? `${fileName(path)} — file not found` : 'Open image'}
+        title={attachmentTooltip(path, info)}
+        onClick={() => opener.open(path)}
+        onContextMenu={
+          preview ? imageContextMenu({ src: preview, path }) : opener.contextMenu(path)
+        }
+      >
+        {preview ? <img src={preview} alt="" /> : <ImageIcon className="icon" />}
+      </button>
+    </li>
+  )
+}
+
+/** Файл из сообщения: значок и имя; пропавший файл помечен «File not found». */
+function MessageFile({ path, opener }: { path: string; opener: Opener }) {
+  const info = useAttachmentInfo(path)
+  const missing = info === null
+  return (
+    <li className="message__file-item">
+      <button
+        type="button"
+        className="message__file"
+        data-missing={missing || undefined}
+        aria-label={missing ? `${fileName(path)} — file not found` : `Open ${fileName(path)}`}
+        title={attachmentTooltip(path, info)}
+        onClick={() => opener.open(path)}
+        onContextMenu={opener.contextMenu(path)}
+      >
+        {missing ? (
+          <FileX className="icon" aria-hidden />
+        ) : (
+          <FileText className="icon" aria-hidden />
+        )}
+        <span className="message__file-name">{fileName(path)}</span>
+        {missing && <span className="message__file-missing">File not found</span>}
+      </button>
     </li>
   )
 }

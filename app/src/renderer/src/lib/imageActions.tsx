@@ -1,5 +1,5 @@
 import type { MouseEvent } from 'react'
-import { Copy, Download } from 'lucide-react'
+import { Copy, Download, FolderOpen } from 'lucide-react'
 import { showMenu, type MenuAnchor, type MenuItem } from './menu'
 
 const { atox } = window
@@ -12,7 +12,7 @@ export interface ShownImage {
   path?: string
 }
 
-type ImageAction = 'copy' | 'save'
+type ImageAction = 'copy' | 'save' | 'reveal'
 
 /**
  * Кладёт картинку в буфер обмена. Любой формат перерисовывается в PNG: буфер обмена
@@ -58,7 +58,10 @@ async function openImageMenu(image: ShownImage, anchor: MenuAnchor): Promise<voi
   const items: MenuItem<ImageAction>[] = [
     { action: 'copy', label: 'Copy Image', icon: <Copy /> },
     ...(image.path
-      ? [{ action: 'save', label: 'Save Image…', icon: <Download /> } as const]
+      ? ([
+          { action: 'save', label: 'Save Image…', icon: <Download /> },
+          { action: 'reveal', label: 'Show in Finder', icon: <FolderOpen /> }
+        ] as const)
       : [])
   ]
   switch (await showMenu(items, anchor)) {
@@ -67,6 +70,11 @@ async function openImageMenu(image: ShownImage, anchor: MenuAnchor): Promise<voi
       break
     case 'save':
       await saveImage(image)
+      break
+    case 'reveal':
+      if (image.path) {
+        await atox.attachments.reveal(image.path)
+      }
       break
   }
 }
