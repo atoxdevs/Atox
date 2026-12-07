@@ -219,6 +219,11 @@ const api: AtoxApi = {
   links: {
     preview: (url, chatId) => ipcRenderer.invoke(IpcChannel.LinksPreview, url, chatId)
   },
+  attachments: {
+    info: (path) => ipcRenderer.invoke(IpcChannel.AttachmentsInfo, path),
+    read: (path) => ipcRenderer.invoke(IpcChannel.AttachmentsRead, path),
+    reveal: (path) => ipcRenderer.invoke(IpcChannel.AttachmentsReveal, path)
+  },
   images: {
     read: (path) => ipcRenderer.invoke(IpcChannel.ImagesRead, path),
     saveAs: (path) => ipcRenderer.invoke(IpcChannel.ImagesSaveAs, path)

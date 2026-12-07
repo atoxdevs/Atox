@@ -77,23 +77,48 @@ export class ProjectFiles {
     if (!inside || inside.startsWith(`..${sep}`) || inside === '..') {
       throw new Error('The file is outside the project folder.')
     }
-    const info = await stat(fullPath)
-    if (!info.isFile()) {
-      return { kind: 'missing' }
+    return readViewableFile(fullPath)
+  }
+}
+
+/**
+ * Текст файла для просмотра; двоичный или слишком большой файл не читается целиком.
+ * Путь уже проверен вызывающим.
+ */
+export async function readViewableFile(fullPath: string): Promise<ProjectFileContent> {
+  const info = await stat(fullPath).catch(() => null)
+  if (!info?.isFile()) {
+    return { kind: 'missing' }
+  }
+  if (info.size > PROJECT_FILE_VIEW_LIMIT_BYTES) {
+    return { kind: 'too-large', size: info.size }
+  }
+  const file = await open(fullPath, 'r')
+  try {
+    const content = await file.readFile()
+    if (isBinary(content)) {
+      return { kind: 'binary' }
     }
-    if (info.size > PROJECT_FILE_VIEW_LIMIT_BYTES) {
-      return { kind: 'too-large', size: info.size }
-    }
-    const file = await open(fullPath, 'r')
-    try {
-      const content = await file.readFile()
-      if (content.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
-        return { kind: 'binary' }
-      }
-      return { kind: 'text', content: content.toString('utf8') }
-    } finally {
-      await file.close()
-    }
+    return { kind: 'text', content: content.toString('utf8') }
+  } finally {
+    await file.close()
+  }
+}
+
+/** Двоичный ли файл: по нулевому байту в начале, как это делает git. */
+export function isBinary(content: Uint8Array): boolean {
+  return content.subarray(0, BINARY_SNIFF_BYTES).includes(0)
+}
+
+/** Начало файла — чтобы отличить текст от двоичного файла, не читая его целиком. */
+export async function readHead(fullPath: string): Promise<Uint8Array> {
+  const file = await open(fullPath, 'r')
+  try {
+    const buffer = new Uint8Array(BINARY_SNIFF_BYTES)
+    const { bytesRead } = await file.read(buffer, 0, BINARY_SNIFF_BYTES, 0)
+    return buffer.subarray(0, bytesRead)
+  } finally {
+    await file.close()
   }
 }
 
