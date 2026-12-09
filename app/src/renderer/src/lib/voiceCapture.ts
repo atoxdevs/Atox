@@ -1,5 +1,7 @@
 import { VOICE_SAMPLE_RATE } from '../../../shared/voice'
-import workletUrl from './voiceCaptureWorklet.js?url'
+// Отдельным файлом, а не `data:`-ссылкой: маленькие файлы Vite встраивает в код, а политика
+// безопасности окна (`script-src 'self'`) такой скрипт не загрузит.
+import workletUrl from './voiceCaptureWorklet.js?url&no-inline'
 
 /** Кусок звука, который уходит распознаванию: 100 мс. */
 const CHUNK_SAMPLES = VOICE_SAMPLE_RATE / 10

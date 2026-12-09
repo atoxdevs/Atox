@@ -163,7 +163,10 @@ export class VoiceService {
       throw new Error('Download the speech models first.')
     }
     if (this.active) {
-      this.post({ type: 'cancel', sessionId: this.active.sessionId })
+      // Одна запись за раз: начатая в другом окне обрывает прежнюю, и то окно об этом узнаёт.
+      const previous = this.active.sessionId
+      this.post({ type: 'cancel', sessionId: previous })
+      this.fail(previous, 'dictation started in another window.')
     }
     this.active = { sessionId, sender }
     this.post({
@@ -338,6 +341,10 @@ export class VoiceService {
     const { worker } = this
     this.worker = null
     worker?.kill()
+    // Модели удалили посреди записи: окно не ждёт итога от остановленного процесса.
+    if (this.active) {
+      this.fail(this.active.sessionId, 'the speech models were removed.')
+    }
     for (const waiter of this.probeWaiters.splice(0)) {
       waiter({ gpu: false, error: 'the speech engine was stopped' })
     }

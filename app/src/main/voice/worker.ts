@@ -29,6 +29,13 @@ const MAX_PHRASE_SAMPLES = 25 * VOICE_SAMPLE_RATE
 const PREVIEW_STEP_SAMPLES = 0.3 * VOICE_SAMPLE_RATE
 /** Фраза, в которой речи меньше этого, — щелчок или вздох: Whisper выдумал бы по ней текст. */
 const MIN_SPEECH_SAMPLES = 0.25 * VOICE_SAMPLE_RATE
+/**
+ * Точная модель переписывает фразу за секунду-две; дольше — движок завис. Тогда остаётся
+ * черновик, а процесс после итога завершается: следующая запись начнётся в новом.
+ */
+const ACCURATE_TIMEOUT_MS = 20_000
+/** Сколько ждать, пока итог уйдёт в главный процесс, прежде чем завершить зависший. */
+const EXIT_DELAY_MS = 500
 
 /**
  * Что Whisper пишет на тишине и шуме: титры из роликов, на которых он учился. Такая «фраза»
@@ -49,6 +56,8 @@ const resolveFromHere = createRequire(__filename)
 const port = process.parentPort
 
 let engine: Promise<Engine> | null = null
+/** Движок не ответил вовремя: процесс завершится, как только запись получит итог. */
+let stalled = false
 const loaded = new Map<string, Promise<TranscribeModel>>()
 
 /**
@@ -158,6 +167,7 @@ class Dictation {
   private previewedAt = 0
   private previewing = false
   private finished = false
+  private released = false
   /** Звук обрабатывается строго по порядку: VAD помнит предыдущие кадры. */
   private work: Promise<void> = Promise.resolve()
   /** Точные версии фраз появляются в том же порядке, что и фразы. */
@@ -184,19 +194,33 @@ class Dictation {
   async stop(): Promise<void> {
     await this.work
     if (this.finished) {
+      this.release()
       return
     }
     this.finished = true
     this.closePhrase()
+    this.release()
     await this.finals
     this.preview = ''
     this.emit(true)
-    await this.vad.streamReset().catch(() => undefined)
+    if (stalled) {
+      // Не `exit`: деструкторы движка посреди зависшего вызова роняют процесс с отчётом о сбое.
+      setTimeout(() => process.kill(process.pid, 'SIGKILL'), EXIT_DELAY_MS)
+    }
   }
 
   cancel(): void {
     this.finished = true
-    void this.work.then(() => this.vad.streamReset()).catch(() => undefined)
+    this.release()
+  }
+
+  /** Нативная сессия VAD освобождается, когда звук записи обработан до конца. */
+  private release(): void {
+    if (this.released) {
+      return
+    }
+    this.released = true
+    void this.work.then(() => this.vad.dispose()).catch(() => undefined)
   }
 
   private async process(pcm: Float32Array): Promise<void> {
@@ -293,11 +317,23 @@ class Dictation {
     this.phrases.push(phrase)
     this.emit(false)
     this.finals = this.finals.then(async () => {
-      try {
-        phrase.text = await this.accurate.run(audio, this.language, this.vocabulary)
-      } catch (error) {
-        // Точная модель не справилась: остаётся черновик, это лучше пустоты.
-        console.error('Voice: the accurate pass failed', error)
+      // Движок уже завис: его очередь стоит, и каждая следующая фраза ждала бы столько же.
+      if (!stalled) {
+        try {
+          const text = await withTimeout(
+            this.accurate.run(audio, this.language, this.vocabulary),
+            ACCURATE_TIMEOUT_MS
+          )
+          if (text === null) {
+            stalled = true
+            console.error('Voice: the accurate pass did not finish in time')
+          } else {
+            phrase.text = text
+          }
+        } catch (error) {
+          // Точная модель не справилась: остаётся черновик, это лучше пустоты.
+          console.error('Voice: the accurate pass failed', error)
+        }
       }
       phrase.final = true
       // После `stop` итог придёт одним сообщением, когда готовы все фразы.
@@ -365,6 +401,15 @@ const pending = new Map<string, Float32Array[]>()
 const stopped = new Set<string>()
 const cancelled = new Set<string>()
 
+/** Результат обещания или `null`, если оно не успело. */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms)
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
+
 function send(reply: WorkerReply): void {
   port.postMessage(reply)
 }
@@ -395,6 +440,7 @@ port.on('message', ({ data }: { data: WorkerRequest }) => {
       pending.set(data.sessionId, [])
       void start(data).catch((error) => {
         pending.delete(data.sessionId)
+        stopped.delete(data.sessionId)
         if (!cancelled.delete(data.sessionId)) {
           send({ type: 'error', sessionId: data.sessionId, message: messageOf(error) })
         }

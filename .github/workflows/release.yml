@@ -116,8 +116,9 @@ jobs:
               tar -xzf "/tmp/$TGZ" --strip-components=1 -C "$DIR"
             fi
           }
-          TRANSCRIBE=$(node -p "require('transcribe-cpp/package.json').version")
-          KOFFI=$(node -p "require('koffi/package.json').version")
+          # По пути, а не по имени пакета: оба пакета не отдают свой package.json через exports.
+          TRANSCRIBE=$(node -p "require('./node_modules/transcribe-cpp/package.json').version")
+          KOFFI=$(node -p "require('./node_modules/koffi/package.json').version")
           install_variant @transcribe-cpp/darwin-arm64-metal "$TRANSCRIBE"
           install_variant @transcribe-cpp/darwin-x64-cpu "$TRANSCRIBE"
           install_variant @koromix/koffi-darwin-arm64 "$KOFFI"
@@ -140,19 +141,28 @@ jobs:
             test -x "$APP/Atox.app/Contents/Resources/esbuild/esbuild"
             test -d "$APP/Atox.app/Contents/Resources/canvas-vendor"
           done
+          # Голосовой ввод: движок и его FFI своей архитектуры лежат вне asar, иначе не загрузятся.
           UNPACKED=Contents/Resources/app.asar.unpacked/node_modules
           test -f "dist/mac-arm64/Atox.app/$UNPACKED/@transcribe-cpp/darwin-arm64-metal/libtranscribe.dylib"
+          test -f "dist/mac-arm64/Atox.app/$UNPACKED/@koromix/koffi-darwin-arm64/darwin_arm64/koffi.node"
           test -f "dist/mac/Atox.app/$UNPACKED/@transcribe-cpp/darwin-x64-cpu/libtranscribe.dylib"
+          test -f "dist/mac/Atox.app/$UNPACKED/@koromix/koffi-darwin-x64/darwin_x64/koffi.node"
       - if: matrix.platform == 'linux'
         run: |
           set -eu
           test -x dist/linux-unpacked/resources/esbuild/esbuild
           test -d dist/linux-unpacked/resources/canvas-vendor
+          UNPACKED=dist/linux-unpacked/resources/app.asar.unpacked/node_modules
+          test -f "$UNPACKED/@transcribe-cpp/linux-x64-cpu-vulkan/libtranscribe.so"
+          test -f "$UNPACKED/@koromix/koffi-linux-x64/linux_x64/koffi.node"
       - if: matrix.platform == 'windows'
         run: |
           set -eu
           test -f dist/win-unpacked/resources/esbuild/esbuild.exe
           test -d dist/win-unpacked/resources/canvas-vendor
+          UNPACKED=dist/win-unpacked/resources/app.asar.unpacked/node_modules
+          test -f "$UNPACKED/@transcribe-cpp/win32-x64-cpu-vulkan/transcribe.dll"
+          test -f "$UNPACKED/@koromix/koffi-win32-x64/win32_x64/koffi.node"
 
       - name: Sign update manifest
         run: npm run release:manifest -- dist "$VERSION" ${{ matrix.platform }}
