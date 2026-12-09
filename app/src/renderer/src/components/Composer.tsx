@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent
@@ -31,6 +32,7 @@ import {
 } from '../lib/attachments'
 import {
   draftSelection,
+  draftText,
   newPendingId,
   setDraftSelection,
   updateDraft,
@@ -52,6 +54,8 @@ import { findAgent } from '../../../shared/agents'
 import { AccountPicker } from './AccountPicker'
 import { ModelPicker } from './ModelPicker'
 import { UsageIndicator } from './UsageIndicator'
+import { useVoiceHoldKey, VoiceButton } from './VoiceButton'
+import { dictatingInto, stopDictation, useDictation } from '../lib/dictation'
 
 const { atox } = window
 
@@ -94,7 +98,7 @@ export const Composer = memo(function Composer({
   onShowTasks,
   onSend
 }: ComposerProps) {
-  const { configureChat, removeChat, forkChat } = useProjectsContext()
+  const { configureChat, removeChat, forkChat, projects } = useProjectsContext()
   const catalog = useAgentCatalog(chat.agent)
   // Черновик хранится вне компонента: выгруженный чат не теряет набранное.
   const { text, attachments, pending, error, restored } = useComposerDraft(chat.id)
@@ -107,6 +111,13 @@ export const Composer = memo(function Composer({
   const [viewedImage, setViewedImage] = useState<ShownImage | null>(null)
   const attachmentOpener = useAttachmentOpener()
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const { voiceHoldKey } = useSettings()
+  const dictation = useDictation()
+  const dictating = dictation.chatId === chatId && dictation.phase !== 'idle'
+  // Имя проекта Whisper без подсказки пишет как услышал — его стоит узнавать.
+  const projectName = projects.find(({ chats }) => chats.some(({ id }) => id === chatId))?.name
+  const vocabulary = useMemo(() => (projectName ? [projectName] : []), [projectName])
+  useVoiceHoldKey(chatId, vocabulary, focused, voiceHoldKey)
   const hasContent = text.trim().length > 0 || attachments.length > 0
   // Пока вложение готовится, сообщение ушло бы без него.
   const canSend = hasContent && pending.length === 0
@@ -357,7 +368,14 @@ export const Composer = memo(function Composer({
     inputRef.current?.focus()
   }
 
-  const send = () => submit(text)
+  // Отправка посреди диктовки: сначала запись заканчивается и приходит точный текст.
+  const send = () => {
+    if (dictatingInto(chatId)) {
+      void stopDictation().then(() => submit(draftText(chatId)))
+      return
+    }
+    submit(text)
+  }
 
   /**
    * Выбор подсказки: шаблон подставляет в поле свой текст, чтобы его можно было дописать;
@@ -600,7 +618,7 @@ export const Composer = memo(function Composer({
           </button>
         </div>
       )}
-      {/* Одна таблетка: вложения и текст сверху, под ними «+» слева, модель, контекст и отправка справа. */}
+      {/* Одна таблетка: вложения и текст сверху, под ними «+» и контекст слева, модель и отправка справа. */}
       <div className="composer__box">
         {(attachments.length > 0 || pending.length > 0) && (
           <ul className="composer__attachments">
@@ -662,7 +680,12 @@ export const Composer = memo(function Composer({
           className="composer__input"
           rows={1}
           value={text}
-          placeholder={running ? 'Send a follow-up' : 'Ask me anything'}
+          placeholder={
+            dictating ? 'Listening…' : running ? 'Send a follow-up' : 'Ask me anything'
+          }
+          // Пока идёт диктовка, текст пишет она: набранное руками перемешалось бы с ней.
+          readOnly={dictating}
+          data-dictating={dictating || undefined}
           spellCheck={false}
           onChange={(event) => {
             setText(event.target.value)
@@ -678,15 +701,25 @@ export const Composer = memo(function Composer({
           onKeyDown={handleKeyDown}
         />
         <div className="composer__bar">
-          <button
-            type="button"
-            className="composer__attach"
-            aria-label="Attach files"
-            title="Attach files"
-            onClick={() => void pickFiles()}
-          >
-            <Plus className="icon" />
-          </button>
+          <div className="composer__bar-start">
+            <button
+              type="button"
+              className="composer__attach"
+              aria-label="Attach files"
+              title="Attach files"
+              onClick={() => void pickFiles()}
+            >
+              <Plus className="icon" />
+            </button>
+            {usage && (
+              <UsageIndicator
+                usage={usage}
+                {...(findAgent(chat.agent)?.reportsContext && {
+                  loadContext
+                })}
+              />
+            )}
+          </div>
           <div className="composer__bar-end">
             <div className="composer__meta">
               {backgroundTasks && backgroundTasks.length > 0 && (
@@ -694,15 +727,8 @@ export const Composer = memo(function Composer({
               )}
               <AccountPicker chat={chat} />
               <ModelPicker chat={chat} openRequest={pickerRequest} />
-              {usage && (
-                <UsageIndicator
-                  usage={usage}
-                  {...(findAgent(chat.agent)?.reportsContext && {
-                    loadContext
-                  })}
-                />
-              )}
             </div>
+            <VoiceButton chatId={chatId} vocabulary={vocabulary} />
             {running && !hasContent ? (
               <button
                 type="button"

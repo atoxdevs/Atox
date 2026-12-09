@@ -4632,15 +4632,30 @@ ul {
 
 /* «+», текст и отправка в одну строку; когда текст растёт, кнопки остаются внизу. */
 .composer__bar {
+  --composer-meta-padding: 6px;
+  --composer-meta-gap: calc(2 * var(--composer-meta-padding));
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
 }
 
+/* «+» и кольцо контекста слева, вплотную: расстояние между ними дают их собственные поля. */
+.composer__bar-start {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+}
+
+/*
+ * Крестик «+» сидит в круге с запасом по краям, и вместе с полем кольца промежуток выходит
+ * шире, чем между кнопками справа; кольцо заходит на круг, чтобы видимый промежуток совпал.
+ */
+.composer__bar-start .usage-indicator {
+  margin-left: -4px;
+}
+
 .composer__bar-end {
-  --composer-meta-padding: 6px;
-  --composer-meta-gap: calc(2 * var(--composer-meta-padding));
   display: flex;
   align-items: center;
   /* Вместе с полем последней кнопки строки — тот же промежуток, что между ними. */
@@ -4731,7 +4746,7 @@ ul {
 }
 
 /*
- * Аккаунт, модель и контекст — в нижней строке рядом с отправкой, тихо: нужны редко и не
+ * Аккаунт и модель — в нижней строке рядом с отправкой, тихо: нужны редко и не
  * теснят текст. Кнопки вплотную, с одинаковыми полями: между содержимым соседей — ровно
  * `--composer-meta-gap`, и подсветка у каждой своя.
  */
@@ -4743,7 +4758,7 @@ ul {
 
 .composer__meta .model-picker,
 .composer__meta .account-picker,
-.composer__meta button.usage-indicator {
+.composer__bar-start button.usage-indicator {
   height: var(--composer-button-size);
   padding: 0 var(--composer-meta-padding);
   border-radius: 999px;
@@ -4763,6 +4778,62 @@ ul {
 .composer__attach:hover {
   color: var(--color-text);
   background: var(--color-hover);
+}
+
+/*
+ * Кнопка диктовки: как кнопка вложений, а во время записи — акцентный круг, который дышит
+ * в такт голосу (`--voice-level` 0…1 ставит компонент).
+ */
+.composer__voice {
+  position: relative;
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: var(--composer-button-size);
+  height: var(--composer-button-size);
+  border-radius: 50%;
+  color: var(--color-text-muted);
+  touch-action: none;
+}
+
+.composer__voice:hover {
+  color: var(--color-text);
+  background: var(--color-hover);
+}
+
+.composer__voice[data-phase='starting'],
+.composer__voice[data-phase='recording'],
+.composer__voice[data-phase='finishing'] {
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+}
+
+.composer__voice[data-phase='recording']::before {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--color-accent);
+  opacity: 0.35;
+  content: '';
+  transform: scale(calc(1 + 0.45 * var(--voice-level, 0)));
+  transition: transform 90ms linear;
+  pointer-events: none;
+}
+
+.composer__voice .icon {
+  position: relative;
+}
+
+.composer__voice-progress {
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer__voice[data-phase='recording']::before {
+    transition: none;
+  }
 }
 
 .composer__button {

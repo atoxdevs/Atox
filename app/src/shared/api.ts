@@ -2,6 +2,7 @@ import type { ProjectFileContent, ProjectFileList } from './projectFiles'
 import type { AttachmentInfo } from './attachmentFiles'
 import type { AgentAccount } from './accounts'
 import type { ChromeStatus } from './chrome'
+import type { VoiceFailure, VoiceSetup, VoiceTranscript } from './voice'
 import type { AgentCliStatus } from './agentCli'
 import type { AgentId } from './agents'
 import type { MessageAttachments, PickedFile } from './attachments'
@@ -359,6 +360,28 @@ export interface AtoxApi {
     reconnect(): Promise<ChromeStatus>
     onChanged(listener: (status: ChromeStatus) => void): () => void
   }
+  voice: {
+    /** Скачаны ли модели распознавания речи. */
+    setup(): Promise<VoiceSetup>
+    onSetupChanged(listener: (setup: VoiceSetup) => void): () => void
+    /** Качает модели; прогресс приходит в `onSetupChanged`. */
+    download(): Promise<void>
+    cancelDownload(): Promise<void>
+    removeModels(): Promise<void>
+    /** Спрашивает разрешение на микрофон, если система ещё не спрашивала; `false` — запрещено. */
+    microphoneAccess(): Promise<boolean>
+    /** Загружает модели заранее, чтобы первая фраза распознавалась сразу. */
+    warm(): Promise<void>
+    /** Начинает запись `sessionId`; `vocabulary` — слова, которые стоит узнавать (имя проекта). */
+    start(sessionId: string, vocabulary: string[]): Promise<void>
+    /** Звук записи: 16 кГц, моно, float32. */
+    audio(sessionId: string, pcm: Float32Array): void
+    /** Человек закончил говорить: итог придёт в `onTranscript` с `final`. */
+    stop(sessionId: string): void
+    cancel(sessionId: string): void
+    onTranscript(listener: (transcript: VoiceTranscript) => void): () => void
+    onFailure(listener: (failure: VoiceFailure) => void): () => void
+  }
   tokenSpend: {
     /** Сколько токенов потратили агенты: сегодня и за всё время. */
     get(): Promise<TokenSpendSummary>
@@ -605,6 +628,19 @@ export const IpcChannel = {
   AgentsListsStale: 'agents:lists-stale',
   TokenSpendGet: 'token-spend:get',
   TokenSpendChanged: 'token-spend:changed',
+  VoiceSetup: 'voice:setup',
+  VoiceSetupChanged: 'voice:setup-changed',
+  VoiceDownload: 'voice:download',
+  VoiceCancelDownload: 'voice:cancel-download',
+  VoiceRemoveModels: 'voice:remove-models',
+  VoiceMicrophoneAccess: 'voice:microphone-access',
+  VoiceWarm: 'voice:warm',
+  VoiceStart: 'voice:start',
+  VoiceAudio: 'voice:audio',
+  VoiceStop: 'voice:stop',
+  VoiceCancel: 'voice:cancel',
+  VoiceTranscript: 'voice:transcript',
+  VoiceFailure: 'voice:failure',
   SettingsGet: 'settings:get',
   SettingsUpdate: 'settings:update',
   SettingsChanged: 'settings:changed',

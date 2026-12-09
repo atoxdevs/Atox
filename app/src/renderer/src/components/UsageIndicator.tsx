@@ -132,7 +132,7 @@ function ContextPopover({
     }
   }, [anchor, onClose])
 
-  // Над кольцом, правым краем к нему, но не за краем окна; высота меняется после загрузки.
+  // Над кольцом, левым краем к нему, но не за краем окна; высота меняется после загрузки.
   useLayoutEffect(() => {
     const popover = popoverRef.current
     if (!popover) {
@@ -141,7 +141,7 @@ function ContextPopover({
     const rect = anchor.getBoundingClientRect()
     const width = popover.offsetWidth
     const rightmost = window.innerWidth - POPOVER_GAP_PX - width
-    const left = Math.max(POPOVER_GAP_PX, Math.min(rect.right - width, rightmost))
+    const left = Math.max(POPOVER_GAP_PX, Math.min(rect.left, rightmost))
     const top = Math.max(POPOVER_GAP_PX, rect.top - POPOVER_GAP_PX - popover.offsetHeight)
     setPosition({ left, top })
   }, [anchor, loaded])

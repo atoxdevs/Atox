@@ -26,6 +26,7 @@ import {
   type ShortcutOverrides
 } from '../shared/shortcuts'
 import { parsePromptTemplates } from '../shared/slashCommands'
+import { isVoiceHoldKey, isVoiceLanguage } from '../shared/voice'
 import { JsonFileWriter, readVersionedJson } from './jsonFile'
 
 const SETTINGS_VERSION = 1
@@ -103,6 +104,10 @@ function normalize(settings: Settings): Settings {
     boardMaxRounds: clampInteger(settings.boardMaxRounds, BOARD_ROUNDS),
     boardPollSeconds: clampInteger(settings.boardPollSeconds, BOARD_POLL_SECONDS),
     promptTemplates: parsePromptTemplates(settings.promptTemplates),
+    voiceLanguage: isVoiceLanguage(settings.voiceLanguage) ? settings.voiceLanguage : 'auto',
+    voiceHoldKey: isVoiceHoldKey(settings.voiceHoldKey)
+      ? settings.voiceHoldKey
+      : DEFAULT_SETTINGS.voiceHoldKey,
     claudeChromeAccount:
       typeof settings.claudeChromeAccount === 'string' && settings.claudeChromeAccount !== ''
         ? settings.claudeChromeAccount

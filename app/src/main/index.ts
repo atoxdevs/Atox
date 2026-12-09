@@ -50,6 +50,7 @@ import {
   broadcastTerminalData,
   broadcastTerminalExit,
   broadcastUpdateState,
+  broadcastVoiceSetup,
   registerIpcHandlers
 } from './ipc'
 import { AppMenu } from './menu'
@@ -66,6 +67,8 @@ import { ChatPullRequests } from './chatPullRequests'
 import { LinkPreviews } from './linkPreviews'
 import { RepositoryReader } from './repository'
 import { SettingsStore } from './settings'
+import { registerVoiceIpc } from './voice/ipc'
+import { VoiceService } from './voice/service'
 import { ShellEnvironment } from './shellEnvironment'
 import { EXTERNAL_LINK_PROTOCOLS } from '../shared/links'
 import { ProjectStore } from './store'
@@ -78,6 +81,8 @@ import { APP_FRAME_SOURCE, createMainWindow, setWindowSurface } from './window'
 
 const STORE_FILE_NAME = 'projects.json'
 const SETTINGS_FILE_NAME = 'settings.json'
+/** Модели распознавания речи: больше гигабайта, качаются при первом включении голосового ввода. */
+const VOICE_MODELS_DIRECTORY_NAME = 'voice-models'
 const BOARD_FILE_NAME = 'board.json'
 const CANVAS_FILE_NAME = 'canvases.json'
 /** Каталог снимков версий экранов холстов. */
@@ -409,6 +414,13 @@ async function bootstrap(): Promise<void> {
   // Пока окно было не в фокусе, в терминале могли поставить программу или поправить профиль.
   app.on('browser-window-focus', () => shell.refreshOnFocus())
   app.on('will-quit', () => branches.dispose())
+  const voice = new VoiceService(
+    join(userData, VOICE_MODELS_DIRECTORY_NAME),
+    { setup: (setup) => broadcastVoiceSetup(setup) },
+    () => settings.get().voiceLanguage
+  )
+  registerVoiceIpc(voice)
+  app.on('will-quit', () => voice.dispose())
   // В какие аккаунты вошли агенты, узнаём в фоне и не сразу: это запускает их процессы, а окну
   // сначала нужно открыться. Лимиты дополнительных аккаунтов читаются, когда это известно.
   setTimeout(() => {
