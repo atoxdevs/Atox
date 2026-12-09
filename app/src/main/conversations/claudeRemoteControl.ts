@@ -25,6 +25,9 @@ export function remoteMessageText(content: unknown): string {
             .map(({ text }) => text)
             .join('\n')
         : ''
+  if (LOCAL_COMMAND_OUTPUT_PATTERN.test(text)) {
+    return ''
+  }
   const command = COMMAND_PATTERN.exec(text)
   if (command) {
     return [command[1]?.trim(), command[2]?.trim()].filter(Boolean).join(' ')
@@ -34,6 +37,12 @@ export function remoteMessageText(content: unknown): string {
 
 const COMMAND_PATTERN =
   /<command-name>([^<]*)<\/command-name>[\s\S]*?<command-args>([\s\S]*?)<\/command-args>/
+
+/**
+ * Вывод локальной команды (например, `/compact` вместе с выводом хуков `PostCompact`) Claude Code
+ * записывает в разговор сообщением пользователя и тоже повторяет. Его писал не человек.
+ */
+const LOCAL_COMMAND_OUTPUT_PATTERN = /^\s*<local-command-(?:stdout|stderr|caveat)>/
 
 /** Учётные записи Claude в строках разговора: кто писал сообщение и чей это разговор. */
 const ACCOUNT_PATTERN = /"(?:accountUuid|ownerAccountUuid)":"([0-9a-f-]{36})"/g
