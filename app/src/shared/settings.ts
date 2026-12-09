@@ -3,6 +3,7 @@ import { BOARD_AGENTS, BOARD_POLL_SECONDS, BOARD_ROUNDS, type TaskAgent } from '
 import type { ModelSelection } from './conversation'
 import type { ShortcutOverrides } from './shortcuts'
 import { DEFAULT_PROMPT_TEMPLATES, type PromptTemplate } from './slashCommands'
+import { DEFAULT_VOICE_HOLD_KEY, type VoiceHoldKey, type VoiceLanguage } from './voice'
 
 /** Тема окна: следовать системной или всегда светлая или тёмная. */
 export const THEME_MODES = ['system', 'light', 'dark'] as const
@@ -118,6 +119,10 @@ export interface Settings {
   boardPollSeconds: number
   /** Свои слеш-команды: «/имя» в поле ввода подставляет текст промпта. */
   promptTemplates: PromptTemplate[]
+  /** На каком языке диктуют; `auto` — Whisper определяет сам. */
+  voiceLanguage: VoiceLanguage
+  /** Клавиша, которую держат, чтобы диктовать. */
+  voiceHoldKey: VoiceHoldKey
   /**
    * Аккаунт Claude, под которым Claude in Chrome работает во всех чатах: браузер виден, только
    * если расширение Claude в нём вошло в этот аккаунт. `null` — Atox находит такой аккаунт сам.
@@ -189,6 +194,8 @@ export const DEFAULT_SETTINGS: Settings = {
   boardMaxRounds: BOARD_ROUNDS.default,
   boardPollSeconds: BOARD_POLL_SECONDS.default,
   promptTemplates: [...DEFAULT_PROMPT_TEMPLATES],
+  voiceLanguage: 'auto',
+  voiceHoldKey: DEFAULT_VOICE_HOLD_KEY,
   claudeChromeAccount: null
 }
 

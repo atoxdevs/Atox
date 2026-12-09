@@ -20,6 +20,7 @@ import { isProjectColor } from '../shared/projectColors'
 import { isProjectIcon } from '../shared/projectIcons'
 import { isBoardColumn, parseTaskAgent, type BoardState, type TaskStart } from '../shared/board'
 import { isCanvasExportFormat, type CanvasState } from '../shared/canvas'
+import type { VoiceSetup } from '../shared/voice'
 import type { GitHubCounts, GitHubKind, ListState } from '../shared/repository'
 import type { Settings } from '../shared/settings'
 import type { UpdateState } from '../shared/update'
@@ -1007,6 +1008,10 @@ export function broadcastProjectsChanged(projects: Project[]): void {
 
 export function broadcastBoard(state: BoardState): void {
   broadcast(IpcChannel.BoardChanged, state)
+}
+
+export function broadcastVoiceSetup(setup: VoiceSetup): void {
+  broadcast(IpcChannel.VoiceSetupChanged, setup)
 }
 
 export function broadcastCanvas(state: CanvasState): void {

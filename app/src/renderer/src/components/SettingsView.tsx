@@ -4,6 +4,7 @@ import {
   ChartNoAxesColumn,
   Globe,
   Keyboard,
+  Mic,
   Palette,
   Plug,
   Puzzle,
@@ -32,9 +33,10 @@ import { SettingsAppearance } from './SettingsAppearance'
 import { SettingsGeneral } from './SettingsGeneral'
 import { ShortcutList } from './ShortcutList'
 import { UsageSettings } from './UsageSettings'
+import { VoiceSettings } from './VoiceSettings'
 
 export type SettingsSection =
-  'general' | 'appearance' | 'shortcuts' | 'cli' | 'chrome' | 'accounts' | 'usage' | 'board' | 'commands' | 'github' | 'archived' | IntegrationKind
+  'general' | 'appearance' | 'shortcuts' | 'voice' | 'cli' | 'chrome' | 'accounts' | 'usage' | 'board' | 'commands' | 'github' | 'archived' | IntegrationKind
 
 interface SectionItem {
   id: SettingsSection
@@ -48,7 +50,8 @@ const SECTION_GROUPS: ReadonlyArray<{ title?: string; items: ReadonlyArray<Secti
     items: [
       { id: 'general', label: 'General', icon: SlidersHorizontal },
       { id: 'appearance', label: 'Appearance', icon: Palette },
-      { id: 'shortcuts', label: 'Shortcuts', icon: Keyboard }
+      { id: 'shortcuts', label: 'Shortcuts', icon: Keyboard },
+      { id: 'voice', label: 'Voice', icon: Mic }
     ]
   },
   {
@@ -171,6 +174,8 @@ export function SettingsView({ initialSection, onClose }: SettingsViewProps) {
               <div className="settings__group">
                 <ShortcutList />
               </div>
+            ) : section === 'voice' ? (
+              <VoiceSettings />
             ) : section === 'accounts' ? (
               <AccountSettings />
             ) : section === 'usage' ? (

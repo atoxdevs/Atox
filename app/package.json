@@ -27,7 +27,8 @@
   },
   "dependencies": {
     "esbuild": "^0.25.12",
-    "node-pty": "^1.1.0"
+    "node-pty": "^1.1.0",
+    "transcribe-cpp": "0.6.0"
   },
   "devDependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.316",
@@ -75,7 +76,11 @@
       "out/**/*"
     ],
     "asarUnpack": [
-      "node_modules/node-pty/**"
+      "node_modules/node-pty/**",
+      "node_modules/transcribe-cpp/**",
+      "node_modules/@transcribe-cpp/**",
+      "node_modules/koffi/**",
+      "node_modules/@koromix/**"
     ],
     "npmRebuild": false,
     "electronLanguages": [
@@ -90,6 +95,9 @@
       ],
       "identity": "-",
       "hardenedRuntime": false,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Atox uses the microphone when you dictate a message. Speech is recognized on this Mac and never leaves it."
+      },
       "files": [
         "out/**/*",
         "!node_modules/node-pty/build/**",

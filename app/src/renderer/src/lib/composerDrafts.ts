@@ -25,8 +25,8 @@ export interface ComposerDraft {
   /** Что не получилось в последний раз (отправка, вложение): видно над полем, пока не закроют. */
   error: string | null
   /**
-   * Меняется, когда черновик восстановлен с диска: поле ввода снова ставит курсор туда,
-   * где он был до перезапуска.
+   * Меняется, когда курсор нужно поставить заново: черновик восстановлен с диска (курсор встаёт,
+   * где был до перезапуска) или в него надиктовали текст (курсор — сразу после него).
    */
   restored?: number
 }
@@ -65,6 +65,11 @@ function getDraft(chatId: string): ComposerDraft {
   return drafts.get(chatId) ?? EMPTY_DRAFT
 }
 
+/** Текст черновика чата сейчас — для тех, кто пишет в него не из поля ввода. */
+export function draftText(chatId: string): string {
+  return getDraft(chatId).text
+}
+
 /** Меняет черновик чата; пустой черновик не хранится. */
 export function updateDraft(
   chatId: string,
@@ -93,6 +98,16 @@ export function setDraftSelection(chatId: string, start: number, end: number): v
   selections.set(chatId, [start, end])
   if (drafts.get(chatId)?.text) {
     scheduleSave(chatId)
+  }
+}
+
+/** Ставит курсор поля ввода чата в `position`: поле подхватит его, как после восстановления. */
+export function placeDraftCaret(chatId: string, position: number): void {
+  selections.set(chatId, [position, position])
+  const current = drafts.get(chatId)
+  if (current) {
+    drafts.set(chatId, { ...current, restored: ++nextRestore })
+    listeners.get(chatId)?.forEach((listener) => listener())
   }
 }
 

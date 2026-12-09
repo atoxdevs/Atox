@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { AgentAccount } from '../shared/accounts'
 import type { ChromeStatus } from '../shared/chrome'
+import type { VoiceFailure, VoiceSetup, VoiceTranscript } from '../shared/voice'
 import type { AgentCliStatus } from '../shared/agentCli'
 import type { AgentId } from '../shared/agents'
 import type { AppCommand } from '../shared/commands'
@@ -304,6 +305,36 @@ const api: AtoxApi = {
       const handler = (_event: Electron.IpcRendererEvent, status: ChromeStatus) => listener(status)
       ipcRenderer.on(IpcChannel.ChromeChanged, handler)
       return () => ipcRenderer.removeListener(IpcChannel.ChromeChanged, handler)
+    }
+  },
+  voice: {
+    setup: () => ipcRenderer.invoke(IpcChannel.VoiceSetup),
+    onSetupChanged: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, setup: VoiceSetup) => listener(setup)
+      ipcRenderer.on(IpcChannel.VoiceSetupChanged, handler)
+      return () => ipcRenderer.removeListener(IpcChannel.VoiceSetupChanged, handler)
+    },
+    download: () => ipcRenderer.invoke(IpcChannel.VoiceDownload),
+    cancelDownload: () => ipcRenderer.invoke(IpcChannel.VoiceCancelDownload),
+    removeModels: () => ipcRenderer.invoke(IpcChannel.VoiceRemoveModels),
+    microphoneAccess: () => ipcRenderer.invoke(IpcChannel.VoiceMicrophoneAccess),
+    warm: () => ipcRenderer.invoke(IpcChannel.VoiceWarm),
+    start: (sessionId, vocabulary) =>
+      ipcRenderer.invoke(IpcChannel.VoiceStart, sessionId, vocabulary),
+    audio: (sessionId, pcm) => ipcRenderer.send(IpcChannel.VoiceAudio, sessionId, pcm),
+    stop: (sessionId) => ipcRenderer.send(IpcChannel.VoiceStop, sessionId),
+    cancel: (sessionId) => ipcRenderer.send(IpcChannel.VoiceCancel, sessionId),
+    onTranscript: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, transcript: VoiceTranscript) =>
+        listener(transcript)
+      ipcRenderer.on(IpcChannel.VoiceTranscript, handler)
+      return () => ipcRenderer.removeListener(IpcChannel.VoiceTranscript, handler)
+    },
+    onFailure: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, failure: VoiceFailure) =>
+        listener(failure)
+      ipcRenderer.on(IpcChannel.VoiceFailure, handler)
+      return () => ipcRenderer.removeListener(IpcChannel.VoiceFailure, handler)
     }
   },
   tokenSpend: {
