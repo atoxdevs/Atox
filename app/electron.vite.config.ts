@@ -58,7 +58,9 @@ export default defineConfig({
         input: {
           index: resolve(__dirname, 'src/main/index.ts'),
           // Команда `atox` для агентов: её запускает бинарник приложения в режиме Node.
-          atox: resolve(__dirname, 'src/cli/atox.ts')
+          atox: resolve(__dirname, 'src/cli/atox.ts'),
+          // Распознавание речи: нативный движок работает в отдельном процессе.
+          voiceWorker: resolve(__dirname, 'src/main/voice/worker.ts')
         },
         // Встроенный модуль Electron — файловые функции без поддержки asar.
         external: ['original-fs']
