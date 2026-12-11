@@ -1035,7 +1035,13 @@ class ClaudeSession implements AgentSession {
     }
     if (message.type === 'user' && 'isReplay' in message && message.isReplay) {
       if (!this.sentMessages.has(message.uuid)) {
-        const text = remoteMessageText(message.message.content)
+        // Фоновые события (задачи, вебхуки, плагины, расписание) Claude Code тоже повторяет как
+        // сообщения пользователя, но с `origin` `task-notification`: их писал не человек. Для
+        // Claude Code без `origin` служебный текст отсеивает `remoteMessageText`.
+        const text =
+          message.origin?.kind === 'task-notification'
+            ? ''
+            : remoteMessageText(message.message.content)
         this.shownRemoteMessage = message.uuid
         if (text) {
           this.events.remoteMessage(text)
