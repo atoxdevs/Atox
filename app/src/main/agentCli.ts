@@ -181,18 +181,18 @@ export class AgentCliService {
         executable: null,
         version: null,
         target: null,
-        targetBasis: targetBasis(agent),
+        targetBasis: 'latest',
         outdated: false,
         installCommand: install?.display ?? null,
         updateCommand: null,
         action
       }
     }
-    const [version, target, update] = await Promise.all([
+    const [version, update] = await Promise.all([
       this.version(executable),
-      this.target(agent),
       this.updateCommandFor(agent, executable)
     ])
+    const { target, basis } = await this.target(agent, version)
     return {
       agent,
       installed: true,
@@ -200,7 +200,7 @@ export class AgentCliService {
       executable,
       version,
       target,
-      targetBasis: targetBasis(agent),
+      targetBasis: basis,
       // Версию не узнали — не пугаем пользователя предупреждением, которое нечем проверить.
       outdated: version !== null && target !== null && compareVersions(version, target) < 0,
       installCommand: install?.display ?? null,
@@ -233,11 +233,22 @@ export class AgentCliService {
   }
 
   /**
-   * Версия, с которой сравнивается установленная. У Claude Code это версия, на которую рассчитан
-   * его SDK; у остальных — последний выпуск из npm, если реестр ответил.
+   * Версия, с которой сравнивается установленная. Обычно это последний выпуск из npm, если реестр
+   * ответил. У Claude Code есть ещё нижний порог — версия, на которую рассчитан его SDK: старее
+   * неё не работают лимиты и новые модели, поэтому такая версия устарела всегда, даже без сети.
    */
-  private async target(agent: AgentId): Promise<string | null> {
-    return agent === 'claude' ? CLAUDE_MINIMUM_VERSION : this.latestVersion(agent)
+  private async target(
+    agent: AgentId,
+    installed: string | null
+  ): Promise<{ target: string | null; basis: AgentCliTargetBasis }> {
+    if (
+      agent === 'claude' &&
+      installed !== null &&
+      compareVersions(installed, CLAUDE_MINIMUM_VERSION) < 0
+    ) {
+      return { target: CLAUDE_MINIMUM_VERSION, basis: 'minimum' }
+    }
+    return { target: await this.latestVersion(agent), basis: 'latest' }
   }
 
   private async latestVersion(agent: AgentId): Promise<string | null> {
@@ -408,10 +419,6 @@ function shellCommand(file: string): { file: string; shell: boolean } {
 
 function cliName(agent: AgentId): string {
   return findAgent(agent)?.cliName ?? agent
-}
-
-function targetBasis(agent: AgentId): AgentCliTargetBasis {
-  return agent === 'claude' ? 'minimum' : 'latest'
 }
 
 function exitDescription(code: number | null, signal: NodeJS.Signals | null): string {
