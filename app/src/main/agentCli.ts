@@ -103,6 +103,8 @@ export class AgentCliService {
   /** Версии по пути к программе: `--version` запускается не на каждый вопрос. */
   private readonly versions = new Map<string, CliCache>()
   private readonly latest = new Map<AgentId, { version: string | null; readAt: number }>()
+  /** Последняя версия программы, которую видело окно: по ней замечаем обновление снаружи. */
+  private readonly seenVersions = new Map<AgentId, string>()
   private readonly actions = new Map<AgentId, AgentCliAction>()
   private readonly running = new Map<AgentId, ChildProcess>()
   private emitTimer: ReturnType<typeof setTimeout> | null = null
@@ -192,6 +194,9 @@ export class AgentCliService {
       this.version(executable),
       this.updateCommandFor(agent, executable)
     ])
+    if (version !== null) {
+      this.seenVersions.set(agent, version)
+    }
     const { target, basis } = await this.target(agent, version)
     return {
       agent,
@@ -390,6 +395,30 @@ export class AgentCliService {
   refresh(): void {
     this.versions.clear()
     this.emit()
+  }
+
+  /**
+   * Окно вернулось в фокус: агента могли обновить в терминале. Новая версия знает другие модели
+   * и команды, поэтому о ней сообщается так же, как об обновлении из Atox.
+   */
+  async refreshOnFocus(): Promise<void> {
+    const changed: AgentId[] = []
+    for (const { id } of AGENTS) {
+      const before = this.seenVersions.get(id)
+      const executable = await this.detector.executable(id)
+      const version = executable ? await this.version(executable) : null
+      if (version === null) {
+        continue
+      }
+      this.seenVersions.set(id, version)
+      if (before !== undefined && before !== version) {
+        changed.push(id)
+      }
+    }
+    if (changed.length > 0) {
+      changed.forEach((agent) => this.events.onChanged(agent))
+      this.emit()
+    }
   }
 
   /** Вывод приходит часто: окно получает его не чаще раза в интервал. */
