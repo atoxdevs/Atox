@@ -376,6 +376,14 @@ async function bootstrap(): Promise<void> {
     onChanged: (agent) => conversations.accountSignedIn(agent)
   })
   app.on('will-quit', () => agentCli.close())
+  // Агента могли обновить в терминале: его новые модели появляются без перезапуска Atox.
+  app.on(
+    'browser-window-focus',
+    () =>
+      void agentCli
+        .refreshOnFocus()
+        .catch((error) => console.error('Failed to check the agent versions', error))
+  )
   // Оболочка ответила после неудачи: агенты, которых не было в урезанном PATH, находятся.
   shell.onRecovered(() => {
     void agents.refresh().then(() => {

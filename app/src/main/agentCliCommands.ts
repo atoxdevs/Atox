@@ -4,6 +4,12 @@ import type { AgentId } from '../shared/agents'
 /** Как программа агента попала на компьютер: от этого зависит, чем её обновлять. */
 export type InstallMethod = 'self' | 'npm' | 'homebrew-cask' | 'homebrew-formula' | 'unknown'
 
+/**
+ * Метка выпуска в npm. Claude Code выходит по двум каналам: `stable` отстаёт от `latest`
+ * примерно на неделю.
+ */
+export type ReleaseTag = 'latest' | 'stable'
+
 /** Команда установки или обновления: что запускать и как это выглядит в терминале. */
 export interface CliCommand {
   file: string
@@ -30,6 +36,12 @@ const NPM_MARKER = '/node_modules/'
 const HOMEBREW_CASK_MARKER = '/Caskroom/'
 const HOMEBREW_FORMULA_MARKER = '/Cellar/'
 
+/** Имя cask в пути программы: `/Caskroom/claude-code@latest/2.1.354/claude`. */
+const HOMEBREW_CASK_NAME = /\/Caskroom\/([^/]+)\//
+
+/** Окончание имени cask, который идёт по каналу последних выпусков: `claude-code@latest`. */
+const LATEST_CASK_SUFFIX = '@latest'
+
 /**
  * Способ, которым установлена программа агента, по её пути после разрешения ссылок: в PATH
  * установщики кладут ссылку, а настоящий путь говорит, откуда она. Claude Code умеет обновлять
@@ -50,6 +62,35 @@ export function detectInstallMethod(agent: AgentId, realPath: string): InstallMe
   return agent === 'claude' ? 'self' : 'unknown'
 }
 
+/** Cask, из которого установлена программа: у Claude Code их два, по одному на канал. */
+function caskName(agent: AgentId, realPath: string): string {
+  return HOMEBREW_CASK_NAME.exec(realPath.replaceAll('\\', '/'))?.[1] ?? HOMEBREW_NAMES[agent]
+}
+
+/**
+ * Метка выпуска, до которой обновляется эта установка: с ней и сравнивается установленная
+ * версия, иначе обновление «не помогает». У своего установщика Claude Code канал задан в его
+ * настройках (`selfChannel`), у Homebrew — именем cask; остальное получает последние выпуски.
+ */
+export function releaseTag(
+  agent: AgentId,
+  method: InstallMethod,
+  realPath: string,
+  selfChannel: ReleaseTag
+): ReleaseTag {
+  if (agent !== 'claude') {
+    return 'latest'
+  }
+  switch (method) {
+    case 'self':
+      return selfChannel
+    case 'homebrew-cask':
+      return caskName(agent, realPath).endsWith(LATEST_CASK_SUFFIX) ? 'latest' : 'stable'
+    default:
+      return 'latest'
+  }
+}
+
 /**
  * Соседний с программой `npm`: им её и ставили (например, из той же версии node у nvm).
  * `null` — рядом его нет.
@@ -68,7 +109,8 @@ export function updateCommand(
   agent: AgentId,
   method: InstallMethod,
   executable: string,
-  npm: string
+  npm: string,
+  realPath: string
 ): CliCommand | null {
   switch (method) {
     case 'self':
@@ -77,12 +119,14 @@ export function updateCommand(
       const args = ['install', '-g', `${NPM_PACKAGES[agent]}@latest`]
       return { file: npm, args, display: `npm i -g ${NPM_PACKAGES[agent]}@latest` }
     }
-    case 'homebrew-cask':
+    case 'homebrew-cask': {
+      const cask = caskName(agent, realPath)
       return {
         file: 'brew',
-        args: ['upgrade', '--cask', HOMEBREW_NAMES[agent]],
-        display: `brew upgrade --cask ${HOMEBREW_NAMES[agent]}`
+        args: ['upgrade', '--cask', cask],
+        display: `brew upgrade --cask ${cask}`
       }
+    }
     case 'homebrew-formula':
       return {
         file: 'brew',

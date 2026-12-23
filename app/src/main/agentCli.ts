@@ -1,7 +1,8 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { realpath } from 'node:fs/promises'
-import { delimiter, dirname, isAbsolute } from 'node:path'
+import { readFile, realpath } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import type {
   AgentCliAction,
@@ -18,8 +19,11 @@ import {
   installCommand,
   npmNextTo,
   NPM_PACKAGES,
+  releaseTag,
   updateCommand,
-  type CliCommand
+  type CliCommand,
+  type InstallMethod,
+  type ReleaseTag
 } from './agentCliCommands'
 import { httpRequest } from './httpRequest'
 import type { ShellEnvironment } from './shellEnvironment'
@@ -34,6 +38,14 @@ const VERSION_TIMEOUT_MS = 10_000
 
 /** Сколько версия программы считается известной: её могли обновить в терминале. */
 const VERSION_TTL_MS = 60_000
+
+/** То же, когда окно вернулось в фокус: из терминала возвращаются сразу после обновления. */
+const FOCUS_VERSION_TTL_MS = 5_000
+
+/** Настройки Claude Code и канал выпусков в них: без настройки он получает последние выпуски. */
+const CLAUDE_CONFIG_DIRECTORY_NAME = '.claude'
+const CLAUDE_SETTINGS_FILE_NAME = 'settings.json'
+const CLAUDE_STABLE_CHANNEL = 'stable'
 
 /** Последний выпуск агента смотрим в реестре npm; в ответе нужна только версия. */
 const REGISTRY_URL = 'https://registry.npmjs.org'
@@ -62,6 +74,13 @@ const VERSION_PATTERN = /\d+\.\d+\.\d+/
 interface CliCache {
   version: string | null
   readAt: number
+}
+
+/** Откуда программа агента: её настоящий путь, способ установки и канал выпусков. */
+interface Installation {
+  realPath: string
+  method: InstallMethod
+  tag: ReleaseTag
 }
 
 /** Вывод команды по строкам: `\r` переписывает строку, как индикатор загрузки в терминале. */
@@ -102,7 +121,17 @@ class OutputTail {
 export class AgentCliService {
   /** Версии по пути к программе: `--version` запускается не на каждый вопрос. */
   private readonly versions = new Map<string, CliCache>()
-  private readonly latest = new Map<AgentId, { version: string | null; readAt: number }>()
+  private readonly latest = new Map<
+    AgentId,
+    { tag: ReleaseTag; version: string | null; readAt: number }
+  >()
+  /** Последняя версия программы, которую видел Atox: по ней замечаем обновление снаружи. */
+  private readonly seenVersions = new Map<AgentId, string>()
+  /**
+   * Версия, на которой оставило программу обновление через Homebrew: он получает выпуск позже
+   * npm, и пока новее взять негде, обновление не предлагается.
+   */
+  private readonly settledVersions = new Map<AgentId, string>()
   private readonly actions = new Map<AgentId, AgentCliAction>()
   private readonly running = new Map<AgentId, ChildProcess>()
   private emitTimer: ReturnType<typeof setTimeout> | null = null
@@ -181,18 +210,21 @@ export class AgentCliService {
         executable: null,
         version: null,
         target: null,
-        targetBasis: targetBasis(agent),
+        targetBasis: 'latest',
         outdated: false,
         installCommand: install?.display ?? null,
         updateCommand: null,
         action
       }
     }
-    const [version, target, update] = await Promise.all([
+    const [version, installation] = await Promise.all([
       this.version(executable),
-      this.target(agent),
-      this.updateCommandFor(agent, executable)
+      this.installation(agent, executable)
     ])
+    this.observe(agent, version)
+    const update = await this.updateCommandFor(agent, executable, installation)
+    const { target, basis } = await this.target(agent, version, installation.tag)
+    const settled = basis === 'latest' && this.settledVersions.get(agent) === version
     return {
       agent,
       installed: true,
@@ -200,9 +232,10 @@ export class AgentCliService {
       executable,
       version,
       target,
-      targetBasis: targetBasis(agent),
+      targetBasis: basis,
       // Версию не узнали — не пугаем пользователя предупреждением, которое нечем проверить.
-      outdated: version !== null && target !== null && compareVersions(version, target) < 0,
+      outdated:
+        version !== null && target !== null && !settled && compareVersions(version, target) < 0,
       installCommand: install?.display ?? null,
       updateCommand: update?.display ?? null,
       action
@@ -210,9 +243,9 @@ export class AgentCliService {
   }
 
   /** Версия программы: из кеша или от самой программы; `null` — она не ответила. */
-  private async version(executable: string): Promise<string | null> {
+  private async version(executable: string, ttl = VERSION_TTL_MS): Promise<string | null> {
     const cached = this.versions.get(executable)
-    if (cached && Date.now() - cached.readAt < VERSION_TTL_MS) {
+    if (cached && Date.now() - cached.readAt < ttl) {
       return cached.version
     }
     let version: string | null = null
@@ -233,16 +266,48 @@ export class AgentCliService {
   }
 
   /**
-   * Версия, с которой сравнивается установленная. У Claude Code это версия, на которую рассчитан
-   * его SDK; у остальных — последний выпуск из npm, если реестр ответил.
+   * Версия агента прочитана. Если она сменилась не из-за обновления в Atox (например, агента
+   * обновили в терминале), об этом сообщается так же: новая версия знает другие модели и
+   * команды. `true` — сообщили.
    */
-  private async target(agent: AgentId): Promise<string | null> {
-    return agent === 'claude' ? CLAUDE_MINIMUM_VERSION : this.latestVersion(agent)
+  private observe(agent: AgentId, version: string | null): boolean {
+    if (version === null) {
+      return false
+    }
+    const before = this.seenVersions.get(agent)
+    this.seenVersions.set(agent, version)
+    // Об обновлении, которое ведёт сам Atox, он сообщает, когда оно закончится.
+    if (before === undefined || before === version || this.running.has(agent)) {
+      return false
+    }
+    this.events.onChanged(agent)
+    return true
   }
 
-  private async latestVersion(agent: AgentId): Promise<string | null> {
+  /**
+   * Версия, с которой сравнивается установленная: последний выпуск в npm на канале этой
+   * установки, если реестр ответил. У Claude Code есть ещё нижний порог — версия, на которую
+   * рассчитан его SDK: старее неё не работают лимиты и новые модели, поэтому такая версия
+   * устарела всегда, даже без сети.
+   */
+  private async target(
+    agent: AgentId,
+    installed: string | null,
+    tag: ReleaseTag
+  ): Promise<{ target: string | null; basis: AgentCliTargetBasis }> {
+    if (
+      agent === 'claude' &&
+      installed !== null &&
+      compareVersions(installed, CLAUDE_MINIMUM_VERSION) < 0
+    ) {
+      return { target: CLAUDE_MINIMUM_VERSION, basis: 'minimum' }
+    }
+    return { target: await this.latestVersion(agent, tag), basis: 'latest' }
+  }
+
+  private async latestVersion(agent: AgentId, tag: ReleaseTag): Promise<string | null> {
     const cached = this.latest.get(agent)
-    if (cached) {
+    if (cached && cached.tag === tag) {
       const ttl = cached.version ? LATEST_TTL_MS : LATEST_FAILURE_TTL_MS
       if (Date.now() - cached.readAt < ttl) {
         return cached.version
@@ -250,7 +315,7 @@ export class AgentCliService {
     }
     let version: string | null = null
     try {
-      const response = await httpRequest(`${REGISTRY_URL}/${NPM_PACKAGES[agent]}/latest`, {
+      const response = await httpRequest(`${REGISTRY_URL}/${NPM_PACKAGES[agent]}/${tag}`, {
         signal: AbortSignal.timeout(REGISTRY_TIMEOUT_MS)
       })
       const body: unknown = await response.json()
@@ -261,8 +326,35 @@ export class AgentCliService {
       // Нет сети — не повод что-то показывать: версию просто не с чем сравнить.
       console.error(`Failed to look up the latest ${agent} version`, error)
     }
-    this.latest.set(agent, { version, readAt: Date.now() })
+    this.latest.set(agent, { tag, version, readAt: Date.now() })
     return version
+  }
+
+  private async installation(agent: AgentId, executable: string): Promise<Installation> {
+    const realPath = await realpath(executable).catch(() => executable)
+    const method = detectInstallMethod(agent, realPath)
+    const selfChannel =
+      agent === 'claude' && method === 'self' ? await this.claudeChannel() : 'latest'
+    return { realPath, method, tag: releaseTag(agent, method, realPath, selfChannel) }
+  }
+
+  /** Канал выпусков из настроек Claude Code; настроек нет или канал не задан — последние. */
+  private async claudeChannel(): Promise<ReleaseTag> {
+    const environment = await this.shell.get()
+    const directory =
+      environment['CLAUDE_CONFIG_DIR'] || join(homedir(), CLAUDE_CONFIG_DIRECTORY_NAME)
+    try {
+      const settings: unknown = JSON.parse(
+        await readFile(join(directory, CLAUDE_SETTINGS_FILE_NAME), 'utf8')
+      )
+      const channel =
+        typeof settings === 'object' && settings !== null
+          ? (settings as { autoUpdatesChannel?: unknown }).autoUpdatesChannel
+          : undefined
+      return channel === CLAUDE_STABLE_CHANNEL ? 'stable' : 'latest'
+    } catch {
+      return 'latest'
+    }
   }
 
   private async npm(): Promise<string | null> {
@@ -271,12 +363,16 @@ export class AgentCliService {
     return findProgram('npm', directories)
   }
 
-  private async updateCommandFor(agent: AgentId, executable: string): Promise<CliCommand | null> {
-    const method = detectInstallMethod(agent, await realpath(executable).catch(() => executable))
+  private async updateCommandFor(
+    agent: AgentId,
+    executable: string,
+    installation?: Installation
+  ): Promise<CliCommand | null> {
+    const { method, realPath } = installation ?? (await this.installation(agent, executable))
     // npm рядом с программой — тот, которым её ставили; нет такого — npm из PATH.
     const sibling = npmNextTo(executable, existsSync, IS_WINDOWS)
     const npm = sibling ?? (await this.npm()) ?? 'npm'
-    return updateCommand(agent, method, executable, npm)
+    return updateCommand(agent, method, executable, npm, realPath)
   }
 
   private start(agent: AgentId, kind: AgentCliActionKind, command: CliCommand): void {
@@ -369,7 +465,13 @@ export class AgentCliService {
     if (!status.installed) {
       return `${name} was not found after the installation. Check that its folder is in your PATH.`
     }
-    if (kind === 'update' && status.outdated) {
+    if (kind === 'update' && status.outdated && status.executable !== null) {
+      const { method } = await this.installation(agent, status.executable)
+      // Homebrew получает выпуск позже npm: команда отработала, а новее взять пока негде.
+      if (status.targetBasis === 'latest' && status.version !== null && isHomebrew(method)) {
+        this.settledVersions.set(agent, status.version)
+        return null
+      }
       return `The update finished, but Atox still runs ${name} ${status.version} (${status.executable}).`
     }
     return null
@@ -379,6 +481,23 @@ export class AgentCliService {
   refresh(): void {
     this.versions.clear()
     this.emit()
+  }
+
+  /**
+   * Окно вернулось в фокус: агента могли обновить в терминале. Его версия читается заново, и о
+   * новой сообщается так же, как об обновлении из Atox.
+   */
+  async refreshOnFocus(): Promise<void> {
+    let changed = false
+    for (const { id } of AGENTS) {
+      const executable = await this.detector.executable(id)
+      if (executable && this.observe(id, await this.version(executable, FOCUS_VERSION_TTL_MS))) {
+        changed = true
+      }
+    }
+    if (changed) {
+      this.emit()
+    }
   }
 
   /** Вывод приходит часто: окно получает его не чаще раза в интервал. */
@@ -410,8 +529,8 @@ function cliName(agent: AgentId): string {
   return findAgent(agent)?.cliName ?? agent
 }
 
-function targetBasis(agent: AgentId): AgentCliTargetBasis {
-  return agent === 'claude' ? 'minimum' : 'latest'
+function isHomebrew(method: InstallMethod): boolean {
+  return method === 'homebrew-cask' || method === 'homebrew-formula'
 }
 
 function exitDescription(code: number | null, signal: NodeJS.Signals | null): string {
