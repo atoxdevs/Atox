@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { access, readFile } from 'node:fs/promises'
+import { access, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, dirname, extname, join } from 'node:path'
 import { AGENTS, type AgentId } from '../shared/agents'
@@ -54,6 +54,26 @@ export class AgentDetector {
     // Агента нет в прошлом ответе — возможно, его только что поставили.
     const found = await this.startDetection()
     return found.get(agent) ?? (await this.findAfterShellRefresh(agent))
+  }
+
+  /**
+   * Отпечаток программы агента: настоящий путь, файл, размер и время изменения. Меняется, когда
+   * агента обновили или поставили заново, а узнать его намного дешевле, чем запустить
+   * `--version`. Одного времени мало: npm ставит файлы пакета со старой датой. `null` — программы
+   * нет или её как раз заменяют.
+   */
+  async fingerprint(agent: AgentId): Promise<string | null> {
+    const executable = await this.executable(agent)
+    if (!executable) {
+      return null
+    }
+    try {
+      const path = await realpath(executable)
+      const { ino, size, mtimeMs } = await stat(path)
+      return [path, ino, size, mtimeMs].join('\0')
+    } catch {
+      return null
+    }
   }
 
   /** Ищет агента в перечитанном окружении оболочки, если прежнее уже устарело. */

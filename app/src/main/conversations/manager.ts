@@ -280,6 +280,8 @@ export interface ConversationServices {
   isOnline(): Promise<boolean>
   /** Списки моделей и команд агента устарели: окну нужно спросить их заново. */
   onAgentListsStale(agent: AgentId): void
+  /** Программа агента уже не та, у которой спрашивали списки: её версию нужно узнать заново. */
+  onProgramReplaced(agent: AgentId): void
 }
 
 /**
@@ -300,6 +302,8 @@ export class ConversationManager {
    * в первые секунды после «/» скиллов в них нет и Enter отправлял бы «/скилл» вслепую.
    */
   private readonly knownCommands = new Map<string, AgentCommand[]>()
+  /** Отпечаток программы агента, у которой спрашивали эти списки: сменился — списки устарели. */
+  private readonly listedPrograms = new Map<AgentId, string>()
   /** Приложение закрывается: агенты больше не запускаются. */
   private closing = false
   /** Страховка от хода, конец которого потерялся: см. `closeStuckWork`. */
@@ -1017,6 +1021,7 @@ export class ConversationManager {
       return []
     }
     const { chat } = location
+    await this.checkProgram(chat.agent)
     const directory = chatDirectory(location)
     const key = `${chat.agent}\0${directory}`
     const driver = this.services.drivers[chat.agent]
@@ -1042,8 +1047,12 @@ export class ConversationManager {
     })
   }
 
-  /** Модели агента; `null` — агент не установлен или не ответил. */
+  /**
+   * Модели агента; `null` — агент не установлен или не ответил. Пока программа агента та же и
+   * список не устарел, ответ берётся из памяти: спрашивать можно при каждом открытии меню.
+   */
   async catalog(agent: AgentId): Promise<AgentCatalog | null> {
+    await this.checkProgram(agent)
     // Неудачный запрос не запоминается: агента могли установить или войти в него позже.
     const catalog = this.catalogs.get(agent, () => this.loadCatalog(agent))
     void catalog.then(
@@ -2380,13 +2389,50 @@ export class ConversationManager {
    * отдаёт урезанный список, и его нельзя держать в памяти после входа.
    */
   accountSignedIn(agent: AgentId, scope?: AccountScope): void {
-    this.catalogs.clear()
-    this.commandLists.clear()
-    this.knownCommands.clear()
+    this.forgetLists()
     // Вход меняет только свой аккаунт: сессии под другими аккаунтами работают как работали.
     this.restartSessions(agent, scope)
     this.services.onAgentListsStale(agent)
     this.services.onAccountChanged(agent)
+  }
+
+  /**
+   * Программу агента установили или обновили: новая версия знает другие модели и команды и умеет
+   * отдавать лимиты. Запущенные сессии не трогаем — они доработают на прежней версии, а новая
+   * достанется новым чатам и тем, где сменят модель.
+   */
+  programChanged(agent: AgentId): void {
+    // Отпечаток запомнится заново вместе со списками, которые сейчас спросит окно.
+    this.listedPrograms.delete(agent)
+    this.forgetLists()
+    this.services.onAgentListsStale(agent)
+    this.services.onAccountChanged(agent)
+  }
+
+  /** Окно вернулось в фокус: программу любого агента могли заменить в терминале. */
+  async checkPrograms(): Promise<void> {
+    await Promise.all([...this.listedPrograms.keys()].map((agent) => this.checkProgram(agent)))
+  }
+
+  /** Сверяет программу агента с той, у которой спрашивали списки; другая — списки забываются. */
+  private async checkProgram(agent: AgentId): Promise<void> {
+    const program = await this.services.agents.fingerprint(agent)
+    if (program === null) {
+      return
+    }
+    const before = this.listedPrograms.get(agent)
+    this.listedPrograms.set(agent, program)
+    if (before !== undefined && before !== program) {
+      this.programChanged(agent)
+      this.listedPrograms.set(agent, program)
+      this.services.onProgramReplaced(agent)
+    }
+  }
+
+  private forgetLists(): void {
+    this.catalogs.clear()
+    this.commandLists.clear()
+    this.knownCommands.clear()
   }
 
   /**

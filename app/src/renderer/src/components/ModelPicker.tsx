@@ -1,10 +1,12 @@
 import { useEffect, useRef } from 'react'
-import { Gauge, Zap } from 'lucide-react'
+import { Download, Gauge, Zap } from 'lucide-react'
+import type { AgentCliStatus } from '../../../shared/agentCli'
 import { AGENTS, findAgent, isAgentId } from '../../../shared/agents'
 import type { AgentCatalog, AgentModel } from '../../../shared/conversation'
 import type { Chat } from '../../../shared/models'
 import { useProjectsContext } from '../hooks/ProjectsContext'
 import { loadAgentCatalog, useAgentCatalog } from '../hooks/useAgentCatalog'
+import { useAgentCli } from '../hooks/useAgentCli'
 import { effortLabel } from '../lib/conversationText'
 import { getOpenMenu, showMenu, updateMenu, type MenuItem } from '../lib/menu'
 import { currentModel, modelConfiguration } from '../lib/modelSelection'
@@ -14,9 +16,14 @@ const { atox } = window
 
 /**
  * Действия меню: `agent:claude`, `model:opus`, `effort:high`, `tier:priority`; пустой эффорт —
- * по умолчанию, пустой режим — обычный.
+ * по умолчанию, пустой режим — обычный. `cli:update` — обновить программу агента.
  */
-type PickerAction = `agent:${string}` | `model:${string}` | `effort:${string}` | `tier:${string}`
+type PickerAction =
+  | `agent:${string}`
+  | `model:${string}`
+  | `effort:${string}`
+  | `tier:${string}`
+  | 'cli:update'
 
 interface ModelPickerProps {
   chat: Chat
@@ -28,22 +35,23 @@ interface ModelPickerProps {
 export function ModelPicker({ chat, openRequest }: ModelPickerProps) {
   const { configureChat } = useProjectsContext()
   const catalog = useAgentCatalog(chat.agent)
+  const cli = useAgentCli(chat.agent)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const model = catalog && currentModel(chat, catalog)
   const effort = chat.effort ?? model?.defaultEffort
   // Меню открыто, пока ждёт выбора: пока оно открыто, список моделей может догрузиться.
   const openedMenu = useRef<{ id: number; agents: string[] } | null>(null)
   // Свежие чат и модели для действий, которые доделываются после ожидания.
-  const latest = useRef({ chat, catalog, model })
-  latest.current = { chat, catalog, model }
+  const latest = useRef({ chat, catalog, model, cli })
+  latest.current = { chat, catalog, model, cli }
 
   const openMenu = async () => {
     const button = buttonRef.current
     if (!button) {
       return
     }
-    // Список моделей не загрузился раньше — спрашиваем агента снова, меню обновится само.
-    void loadAgentCatalog(chat.agent)
+    // Агента могли обновить, а список — устареть: меню открывается с прежним и обновится само.
+    loadAgentCatalog(chat.agent)
     // Агента можно сменить в любой момент: новый продолжит разговор с того же места.
     const agents = await atox.agents.available()
     const choice = showMenu(buildMenu({ ...latest.current, agents }), button)
@@ -66,6 +74,11 @@ export function ModelPicker({ chat, openRequest }: ModelPickerProps) {
       await configureChat(current.chat.id, { effort: value || null })
     } else if (kind === 'tier') {
       await configureChat(current.chat.id, { serviceTier: value || null })
+    } else if (kind === 'cli') {
+      // Ход обновления и ошибку команды показывает уведомление над полем ввода.
+      await atox.agentCli
+        .update(current.chat.agent)
+        .catch((error) => console.error('Failed to update the agent CLI', error))
     }
   }
 
@@ -73,9 +86,9 @@ export function ModelPicker({ chat, openRequest }: ModelPickerProps) {
   useEffect(() => {
     const menu = openedMenu.current
     if (menu) {
-      updateMenu(menu.id, buildMenu({ chat, catalog, model, agents: menu.agents }))
+      updateMenu(menu.id, buildMenu({ chat, catalog, model, cli, agents: menu.agents }))
     }
-  }, [chat, catalog, model])
+  }, [chat, catalog, model, cli])
 
   // Последняя версия openMenu: эффект ниже срабатывает только на новый запрос открыть меню.
   const openMenuRef = useRef(openMenu)
@@ -122,11 +135,35 @@ interface MenuSource {
   chat: Chat
   catalog: AgentCatalog | null | undefined
   model: AgentModel | null | undefined
+  /** Программа агента: устаревшая не знает новых моделей. */
+  cli: AgentCliStatus | null
   /** Установленные агенты; пустой список — выбор агента не показывается. */
   agents: string[]
 }
 
-function buildMenu({ chat, catalog, model, agents }: MenuSource): MenuItem<PickerAction>[] {
+/** Программа агента устарела: пункт, который её обновляет, — иначе новых моделей в списке нет. */
+function updateItems(cli: AgentCliStatus | null): MenuItem<PickerAction>[] {
+  if (!cli?.outdated) {
+    return []
+  }
+  const name = findAgent(cli.agent)?.cliName ?? cli.agent
+  const updating = cli.action?.state === 'running'
+  return [
+    { type: 'separator' },
+    {
+      action: 'cli:update',
+      label: updating ? `Updating ${name}…` : `Update ${name} to get new models`,
+      description:
+        cli.updateCommand === null
+          ? `${cli.version} → ${cli.target}, update it manually`
+          : `${cli.version} → ${cli.target}`,
+      icon: <Download />,
+      enabled: !updating && cli.updateCommand !== null
+    }
+  ]
+}
+
+function buildMenu({ chat, catalog, model, cli, agents }: MenuSource): MenuItem<PickerAction>[] {
   const items: MenuItem<PickerAction>[] = []
   const installed = AGENTS.filter(({ id }) => agents.includes(id))
   if (installed.length > 1) {
@@ -147,6 +184,7 @@ function buildMenu({ chat, catalog, model, agents }: MenuSource): MenuItem<Picke
       label: catalog === null ? 'Models are unavailable' : 'Loading models…',
       enabled: false
     })
+    items.push(...updateItems(cli))
     return items
   }
 
@@ -207,5 +245,6 @@ function buildMenu({ chat, catalog, model, agents }: MenuSource): MenuItem<Picke
       }
     })
   )
+  items.push(...updateItems(cli))
   return items
 }
