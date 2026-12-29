@@ -1,69 +1,52 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import type { AgentId } from '../../../shared/agents'
-import {
-  AGENT_LISTS_TTL_MS,
-  INCOMPLETE_CATALOG_TTL_MS,
-  type AgentCatalog
-} from '../../../shared/conversation'
+import type { AgentCatalog } from '../../../shared/conversation'
 
 const { atox } = window
 
 /** Модели агента; `undefined` — список ещё загружается, `null` — агент не ответил. */
 type CatalogState = AgentCatalog | null | undefined
 
-/**
- * Списки моделей одни на всё окно: агента спрашивают не в каждом чате, а раз в
- * `AGENT_LISTS_TTL_MS` — чтобы новые модели появлялись без перезапуска.
- */
+/** Списки моделей одни на всё окно: чаты одного агента показывают один список. */
 const catalogs = new Map<AgentId, CatalogState>()
-/** Когда получен каждый список: по этому времени он устаревает. */
-const loadedAt = new Map<AgentId, number>()
-/** Запросы, которые ещё идут: один на агента. */
+/** Последний запрос на агента: ответ более раннего уже не нужен. */
 const requests = new Map<AgentId, Promise<AgentCatalog | null>>()
 const listeners = new Set<() => void>()
 
 function setCatalog(agent: AgentId, catalog: CatalogState): void {
+  // Тот же список приходит при каждом открытии меню: перерисовывать из-за него нечего.
+  if (catalogs.has(agent) && JSON.stringify(catalogs.get(agent)) === JSON.stringify(catalog)) {
+    return
+  }
   catalogs.set(agent, catalog)
   listeners.forEach((listener) => listener())
 }
 
 /**
- * Загружает модели агента, если их нет или список устарел. Неудачный ответ не запоминается:
- * агента могли установить или войти в него позже, и следующий вызов спросит снова.
+ * Спрашивает модели агента. Сколько помнить список и не обновился ли агент, решает main: он
+ * отвечает из памяти, пока список свежий, поэтому спрашивать можно при каждом открытии меню.
+ * Прежний список остаётся на экране, пока не придёт новый, и остаётся, если агент не ответил.
  */
-export function loadAgentCatalog(agent: AgentId): Promise<AgentCatalog | null> {
-  const loaded = catalogs.get(agent)
-  const ttl = loaded?.incomplete ? INCOMPLETE_CATALOG_TTL_MS : AGENT_LISTS_TTL_MS
-  const fresh = Date.now() - (loadedAt.get(agent) ?? 0) < ttl
-  if (loaded && fresh) {
-    return Promise.resolve(loaded)
+export function loadAgentCatalog(agent: AgentId): void {
+  const request = atox.agents.catalog(agent).catch(() => null)
+  requests.set(agent, request)
+  if (!catalogs.get(agent)) {
+    setCatalog(agent, undefined)
   }
-  let request = requests.get(agent)
-  if (!request) {
-    request = atox.agents.catalog(agent).catch(() => null)
-    requests.set(agent, request)
-    // Устаревший список остаётся на экране, пока не придёт новый.
-    if (!loaded) {
-      setCatalog(agent, undefined)
+  void request.then((result) => {
+    // Пока шёл запрос, спросили снова: агент мог обновиться, и верен только новый ответ.
+    if (requests.get(agent) !== request) {
+      return
     }
-    void request.then((result) => {
-      requests.delete(agent)
-      if (result) {
-        loadedAt.set(agent, Date.now())
-      } else {
-        loadedAt.delete(agent)
-      }
-      setCatalog(agent, result ?? loaded ?? null)
-    })
-  }
-  return request
+    requests.delete(agent)
+    setCatalog(agent, result ?? catalogs.get(agent) ?? null)
+  })
 }
 
-// Вход в другой аккаунт меняет модели: старый список забывается и загружается заново.
+// Вход в другой аккаунт и обновление агента меняют модели: список спрашивается заново.
 atox.agents.subscribeListsStale((agent) => {
-  loadedAt.delete(agent)
   if (catalogs.has(agent)) {
-    void loadAgentCatalog(agent)
+    loadAgentCatalog(agent)
   }
 })
 
@@ -76,7 +59,7 @@ function subscribe(listener: () => void): () => void {
 export function useAgentCatalog(agent: AgentId): CatalogState {
   const catalog = useSyncExternalStore(subscribe, () => catalogs.get(agent))
   useEffect(() => {
-    void loadAgentCatalog(agent)
+    loadAgentCatalog(agent)
   }, [agent])
   return catalog
 }

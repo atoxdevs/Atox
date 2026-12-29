@@ -235,6 +235,7 @@ async function bootstrap(): Promise<void> {
     },
     join(userData, CHROME_FILE_NAME)
   )
+  let agentCli: AgentCliService | undefined
   const conversations = new ConversationManager({
     isOnline: hasNetwork,
     store,
@@ -255,6 +256,7 @@ async function bootstrap(): Promise<void> {
     onProjectsChanged: () => broadcastProjectsChanged(store.list()),
     openLink,
     onAgentListsStale: broadcastAgentListsStale,
+    onProgramReplaced: (agent) => agentCli?.programReplaced(agent),
     onAccountChanged: () => void planLimits.refreshAll()
   })
   const canvas = await CanvasService.load(
@@ -370,24 +372,26 @@ async function bootstrap(): Promise<void> {
     }
   })
   const repository = new RepositoryReader(shell, githubAccounts)
-  const agentCli = new AgentCliService(agents, shell, {
+  const cliService = new AgentCliService(agents, shell, {
     onChange: broadcastAgentCli,
-    // Новая версия агента знает другие модели и команды, а сессии идут со старой: как после входа.
-    onChanged: (agent) => conversations.accountSignedIn(agent)
+    onChanged: (agent) => conversations.programChanged(agent)
   })
-  app.on('will-quit', () => agentCli.close())
+  agentCli = cliService
+  app.on('will-quit', () => cliService.close())
   // Агента могли обновить в терминале: его новые модели появляются без перезапуска Atox.
   app.on(
     'browser-window-focus',
     () =>
-      void agentCli
+      void cliService
         .refreshOnFocus()
+        // Версия могла остаться прежней, а программа — смениться: например, её переставили.
+        .then(() => conversations.checkPrograms())
         .catch((error) => console.error('Failed to check the agent versions', error))
   )
   // Оболочка ответила после неудачи: агенты, которых не было в урезанном PATH, находятся.
   shell.onRecovered(() => {
     void agents.refresh().then(() => {
-      agentCli.refresh()
+      cliService.refresh()
       for (const { id } of AGENTS) {
         broadcastAgentListsStale(id)
       }
@@ -408,7 +412,7 @@ async function bootstrap(): Promise<void> {
     projectFiles: new ProjectFiles(shell),
     updater,
     agents,
-    agentCli,
+    agentCli: cliService,
     menu,
     planLimits,
     accounts,

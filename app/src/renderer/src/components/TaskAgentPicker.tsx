@@ -3,7 +3,7 @@ import { ChevronDown } from 'lucide-react'
 import { AGENTS, findAgent, isAgentId, type AgentId } from '../../../shared/agents'
 import type { TaskAgent } from '../../../shared/board'
 import type { AgentModel } from '../../../shared/conversation'
-import { useAgentCatalog } from '../hooks/useAgentCatalog'
+import { loadAgentCatalog, useAgentCatalog } from '../hooks/useAgentCatalog'
 import { effortLabel } from '../lib/conversationText'
 import { showMenu, type MenuItem } from '../lib/menu'
 import { findModel } from '../lib/modelSelection'
@@ -53,6 +53,7 @@ export function TaskAgentPicker({ value, onChange }: TaskAgentPickerProps) {
   }
 
   const chooseModel = async (event: MouseEvent<HTMLButtonElement>) => {
+    loadAgentCatalog(value.agent)
     const items: MenuItem<string>[] = catalog
       ? [
           {
